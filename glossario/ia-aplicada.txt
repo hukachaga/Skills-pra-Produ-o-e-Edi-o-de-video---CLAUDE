@@ -1,0 +1,57 @@
+# IA Aplicada
+inteligência artificial
+machine learning
+aprendizado de máquina
+deep learning
+rede neural
+neurônio
+perceptron
+camada oculta
+backpropagation
+gradiente descendente
+função de ativação
+ReLU
+sigmoid
+softmax
+overfitting
+underfitting
+dataset
+treino
+validação
+teste
+acurácia
+precisão
+recall
+F1-score
+matriz de confusão
+regressão
+classificação
+clustering
+k-means
+árvore de decisão
+random forest
+CNN
+RNN
+Transformer
+atenção
+LLM
+token
+tokenização
+embedding
+prompt
+engenharia de prompt
+fine-tuning
+RAG
+agente
+alucinação
+PyTorch
+TensorFlow
+scikit-learn
+pandas
+NumPy
+Jupyter
+Hugging Face
+Whisper
+OpenAI
+Anthropic
+Gemini

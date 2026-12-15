@@ -1,0 +1,95 @@
+# Arquitetura de Computadores
+CPU
+GPU
+ULA
+unidade de controle
+registrador
+barramento
+clock
+ciclo de instrução
+busca, decodificação e execução
+pipeline
+hazard
+stall
+forwarding
+predição de desvio
+superescalar
+memória cache
+cache L1
+cache L2
+cache L3
+cache hit
+cache miss
+memória RAM
+ROM
+DRAM
+SRAM
+hierarquia de memória
+endereçamento
+MIPS
+RISC-V
+RISC
+CISC
+x86
+ARM
+assembly
+opcode
+instrução
+von Neumann
+Harvard
+bit
+byte
+palavra
+complemento de dois
+ponto flutuante
+IEEE 754
+hexadecimal
+binário
+flip-flop
+multiplexador
+porta lógica
+Verilog
+VHDL
+FPGA
+DMA
+interrupção
+# Aula 01 - Introdução
+organização de computadores
+arquitetura de computadores
+movimentação, processamento e armazenamento
+unidade lógica e aritmética
+memória principal
+entrada e saída
+E/S
+programa armazenado
+gargalo de von Neumann
+John von Neumann
+ENIAC
+EDVAC
+Princeton
+x86-64
+ARMv9
+microarquitetura
+lógica digital
+transistores
+núcleos
+decodificador
+HBM
+conjunto de instruções
+modos de endereçamento
+
+# Celulares (Reels iPhone vs. Android, 27/11/2026)
+iPhone
+iOS
+Android
+Apple
+Samsung
+Motorola
+Xiaomi
+Snapdragon
+MediaTek
+Exynos
+integração vertical
+camada de abstração
+drivers
+NPU

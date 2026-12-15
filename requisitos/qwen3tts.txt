@@ -1,0 +1,7 @@
+# Qwen3-TTS (voz clonada, motor padrão) — Python 3.12, GPU NVIDIA (CUDA 12.4)
+# instale antes o torch com CUDA:
+#   pip install torch==2.6.0 torchaudio==2.6.0 --index-url https://download.pytorch.org/whl/cu124
+qwen-tts==0.1.1
+speechbrain==1.1.2
+speechmos==0.0.1.1
+# atenção: o speechbrain pode trocar o torch pela versão CPU; reinstale o torch cu124 com --force-reinstall --no-deps

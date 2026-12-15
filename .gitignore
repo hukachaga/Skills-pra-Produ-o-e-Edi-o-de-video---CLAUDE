@@ -1,0 +1,15 @@
+# ambientes e modelos
+.venv*/
+modelos/
+__pycache__/
+# conteúdo do professor (vídeos, áudios, projetos) e a amostra de voz NUNCA vão para o repositório
+projetos/
+portal/
+*.mp4
+*.mkv
+*.wav
+*.mp3
+# GSAP: baixe com tools/baixar_gsap.py
+tools/web/gsap-estudio.min.js
+.claude/skills/*/referencia/gsap-estudio.min.js
+.claude/settings.local.json

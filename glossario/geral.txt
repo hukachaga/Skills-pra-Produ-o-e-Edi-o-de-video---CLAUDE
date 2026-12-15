@@ -1,0 +1,21 @@
+# Termos que o Whisper deve escrever certo (1 por linha). Use # para comentários.
+# Use sempre este arquivo + o da disciplina/tema do vídeo.
+Claude
+Claude Code
+ChatGPT
+GitHub
+Python
+JavaScript
+TypeScript
+Java
+C++
+Linux
+Windows
+VS Code
+API
+software
+hardware
+open source
+Instagram
+YouTube
+Moodle

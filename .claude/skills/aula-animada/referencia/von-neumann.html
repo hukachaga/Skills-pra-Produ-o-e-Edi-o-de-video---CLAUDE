@@ -1,0 +1,563 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Arquitetura de von Neumann</title>
+<style>
+:root{
+  --vinho:#6E1B2A; --vinho-claro:#C89AA3; --rosa:#EBD3D8; --rosa2:#E2C3C9;
+  --creme:#F6F3EC; --creme2:#EDE6D8; --areia:#D6CEC2; --tinta:#1A1815; --tinta2:#3D3833;
+  --dado:#2E6B66; --dado-claro:#D6E7E4; --dado-borda:#7FA9A3;
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--creme);color:var(--tinta);font-family:Arial,Helvetica,sans-serif}
+body{display:flex;flex-direction:column;height:100vh;height:100dvh;overflow:hidden}
+header{padding:14px 20px 2px}
+.kicker{font-size:12px;letter-spacing:.14em;color:var(--vinho);font-weight:700;text-transform:uppercase}
+h1{margin:2px 0 0;font-size:clamp(20px,3vw,30px);line-height:1.15}
+main{flex:1;min-height:0;position:relative;display:flex;align-items:center;justify-content:center;padding:6px 12px}
+#palco{width:100%;height:100%;display:block;user-select:none;-webkit-user-select:none}
+.cap{margin:0 16px;padding:10px 14px;min-height:3.9em;background:#fff;border-left:5px solid var(--vinho);
+  border-radius:6px;font-size:clamp(15px,1.9vw,19px);line-height:1.4;box-shadow:0 1px 3px rgba(0,0,0,.06)}
+.ctrl{display:flex;align-items:center;gap:8px;padding:10px 16px 14px}
+.ctrl button{font:inherit;font-size:15px;border:2px solid var(--vinho);background:#fff;color:var(--vinho);
+  border-radius:8px;min-width:44px;height:40px;padding:0 12px;cursor:pointer;font-weight:700}
+.ctrl button.prim{background:var(--vinho);color:#fff;min-width:110px}
+.ctrl button:disabled{opacity:.35;cursor:default}
+.dots{flex:1;display:flex;gap:4px;align-items:center;min-width:60px}
+.ctrl .dot{flex:1;height:26px;min-width:0;border-radius:4px;background:var(--areia);background-clip:content-box;cursor:pointer;border:0;padding:9px 0}
+.ctrl button{touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+.dot.feito{background:var(--vinho-claro)} .dot.atual{background:var(--vinho)}
+.cont{font-size:13px;color:var(--tinta2);min-width:44px;text-align:right}
+
+/* abertura */
+#abertura{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;
+  background:rgba(246,243,236,.94);z-index:5;padding:20px}
+#abertura .card{max-width:560px;text-align:center}
+#abertura h2{font-size:clamp(26px,4.5vw,42px);margin:6px 0 10px;color:var(--vinho)}
+#abertura p{font-size:clamp(15px,2vw,18px);line-height:1.5;color:var(--tinta2);margin:0 0 22px}
+#abertura button{font:inherit;font-size:20px;font-weight:700;background:var(--vinho);color:#fff;border:0;
+  border-radius:999px;padding:14px 34px;cursor:pointer}
+#abertura small{display:block;margin-top:16px;color:var(--tinta2);font-size:13px}
+
+/* ficha do componente */
+#ficha{position:fixed;left:50%;bottom:92px;transform:translateX(-50%);width:min(520px,92vw);background:#fff;
+  border:2px solid var(--vinho);border-radius:10px;padding:14px 40px 14px 16px;box-shadow:0 6px 24px rgba(0,0,0,.18);
+  z-index:6;display:none}
+#ficha.on{display:block}
+#ficha b{color:var(--vinho);font-size:17px}
+#ficha p{margin:6px 0 0;line-height:1.45;font-size:15px}
+#ficha button{position:absolute;right:8px;top:6px;border:0;background:none;font-size:22px;cursor:pointer;color:var(--tinta2)}
+
+/* SVG */
+.comp{transform-box:fill-box;transform-origin:center}
+.comp[data-info]{cursor:pointer}
+.box{fill:#fff;stroke:var(--tinta2);stroke-width:3}
+.cpubox{fill:var(--rosa);stroke:var(--vinho);stroke-width:3;stroke-dasharray:14 8}
+.cpulbl{fill:var(--vinho);font-weight:700}
+.t{font-weight:700;fill:var(--tinta)}
+.s{fill:var(--tinta2)}
+.rot{fill:var(--tinta2);text-transform:uppercase;letter-spacing:.08em}
+.mono{font-family:"Courier New",Courier,monospace;font-weight:700}
+.tela{fill:var(--creme);stroke:var(--areia);stroke-width:2}
+.cel rect{fill:var(--creme);stroke:var(--areia);stroke-width:2}
+.cel text{fill:var(--tinta2)}
+.cel.instr.cheia rect{fill:var(--rosa);stroke:var(--vinho-claro)}
+.cel.dado.cheia rect{fill:var(--dado-claro);stroke:var(--dado-borda)}
+.cel.instr.cheia text{fill:var(--vinho)} .cel.dado.cheia text{fill:var(--dado)}
+.cel.lido rect{stroke:var(--tinta);stroke-width:5}
+.bus .vis{stroke:var(--tinta2);stroke-width:10;stroke-linecap:round}
+.bus .hit{stroke:transparent;stroke-width:44}
+.bus.alerta .vis{stroke:var(--vinho)}
+.ctl{stroke:var(--vinho);stroke-width:4;stroke-dasharray:8 7}
+.pk rect{stroke:#fff;stroke-width:3}
+.pk.instr rect{fill:var(--vinho)} .pk.dado rect{fill:var(--dado)} .pk.neutro rect{fill:var(--tinta2)}
+.pk text{fill:#fff;font-family:"Courier New",Courier,monospace;font-weight:700}
+.tag{fill:var(--vinho);font-weight:700}
+.tecla{fill:var(--creme2);stroke:var(--areia);stroke-width:2}
+@media (max-width:600px){
+  header{padding:10px 14px 0} .kicker{font-size:10px}
+  .cap{margin:0 10px;padding:8px 10px}
+  .ctrl{padding:8px 10px 10px;gap:6px}
+  .ctrl button{height:38px;min-width:40px;padding:0 8px}
+  .ctrl button.prim{min-width:84px}
+  .cont{display:none}
+  #ficha{bottom:84px}
+}
+</style>
+</head>
+<body>
+<header>
+  <div class="kicker">Aula 01 · Arquitetura de Computadores</div>
+  <h1>Arquitetura de von Neumann</h1>
+</header>
+<main>
+  <svg id="palco" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Diagrama animado da arquitetura de von Neumann"></svg>
+  <div id="abertura">
+    <div class="card">
+      <div class="kicker">Animação interativa</div>
+      <h2>O modelo que ainda usamos</h2>
+      <p>Veja como memória, unidade de controle, ULA, entrada e saída trabalham juntas — e por que o caminho entre elas é o grande problema da computação.</p>
+      <button id="btnAssistir">▶ Assistir</button>
+      <small>Use ← → para navegar · espaço para pausar · toque nos componentes para ver a função</small>
+      <small id="avisoVoz" style="display:none">🔊 Narração com voz sintetizada por IA a partir da voz do professor.</small>
+    </div>
+  </div>
+</main>
+<div class="cap" id="legenda" aria-live="polite"></div>
+<div class="ctrl">
+  <button id="btnAnt" aria-label="Etapa anterior">◀</button>
+  <button id="btnPlay" class="prim">▶ Play</button>
+  <button id="btnProx" aria-label="Próxima etapa">▶▶</button>
+  <button id="btnSom" aria-label="Ligar ou desligar a narração" style="display:none">🔊</button>
+  <div class="dots" id="dots"></div>
+  <div class="cont" id="cont"></div>
+</div>
+<div id="ficha" role="dialog" aria-live="polite"><button aria-label="Fechar">×</button><b></b><p></p></div>
+
+<script>
+(() => {
+'use strict';
+const NS = 'http://www.w3.org/2000/svg';
+const svg = document.getElementById('palco');
+const REDUZ = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+// ---------- layouts (paisagem e retrato) ----------
+const LAY = {
+  pais: { W:1600, H:900, fs:30,
+    mem:[470,30,660,230], rail:[320,200,1400], cpu:[420,370,760,500],
+    uc:[450,430,310,400], ula:[840,430,310,400], inp:[40,400,320,200], out:[1240,400,320,200],
+    stub:{inp:200, out:1400} },
+  ret: { W:900, H:1500, fs:40,
+    mem:[40,30,820,300], rail:[390,45,855], cpu:[100,440,700,780],
+    uc:[130,520,290,670], ula:[480,520,290,670], inp:[20,1270,420,210], out:[460,1270,420,210],
+    stub:{inp:45, out:855} }
+};
+let lay;
+
+const INFO = {
+  mem: ['Memória principal', 'Armazena os programas a executar e os dados a processar. No modelo de von Neumann, instruções e dados ficam juntos na mesma memória.'],
+  uc:  ['Unidade de controle (UC)', 'Busca as instruções na memória, decodifica cada uma e envia sinais de controle aos demais componentes.'],
+  ula: ['Unidade lógica e aritmética (ULA)', 'Realiza as operações aritméticas e lógicas sobre os dados: somar, subtrair, comparar, E/OU lógico…'],
+  cpu: ['CPU — unidade central de processamento', 'A unidade de controle e a ULA, junto com os registradores, formam a CPU.'],
+  inp: ['Entrada', 'Teclado, mouse, sensores: trazem dados do mundo para dentro do computador.'],
+  out: ['Saída', 'Monitor, impressora, rede: levam os resultados para fora do computador.'],
+  bus: ['Barramento', 'O caminho compartilhado por onde passam instruções e dados. Como é um só, a CPU muitas vezes fica esperando: é o gargalo de von Neumann.']
+};
+
+function E(tag, at, pai, txt) {
+  const e = document.createElementNS(NS, tag);
+  for (const k in at) e.setAttribute(k, at[k]);
+  if (pai) pai.appendChild(e);
+  if (txt != null) e.textContent = txt;
+  return e;
+}
+const $ = id => document.getElementById(id);
+
+function ancora(k) {
+  const L = lay, b = L[k];
+  if (k === 'mem') return [b[0] + b[2] / 2, b[1] + b[3]];
+  if (k === 'uc' || k === 'ula') return [b[0] + b[2] / 2, b[1]];
+  if (k === 'inp' || k === 'out') return [L.stub[k], b[1]];
+}
+function rota(a, b) {
+  const A = ancora(a), B = ancora(b), y = lay.rail[0];
+  return [A, [A[0], y], [B[0], y], B];
+}
+
+// ---------- desenho ----------
+function comp(id, info) {
+  return E('g', { id: 'c-' + id, class: 'comp', 'data-info': info || id, style: 'opacity:0' }, svg);
+}
+function desenhar() {
+  lay = (innerWidth / Math.max(1, innerHeight) < 0.85) ? LAY.ret : LAY.pais;
+  const L = lay, fs = L.fs;
+  svg.setAttribute('viewBox', `0 0 ${L.W} ${L.H}`);
+  svg.innerHTML = '';
+
+  // barramento
+  const bus = comp('bus');
+  bus.classList.add('bus');
+  const [ry, rx0, rx1] = L.rail;
+  const segs = [[rx0, ry, rx1, ry]];
+  for (const k of ['mem', 'uc', 'ula', 'inp', 'out']) { const a = ancora(k); segs.push([a[0], a[1], a[0], ry]); }
+  for (const cls of ['hit', 'vis'])
+    for (const s of segs) E('line', { x1: s[0], y1: s[1], x2: s[2], y2: s[3], class: cls }, bus);
+  const xm = ancora('mem')[0];
+  E('text', { x: (rx0 + xm) / 2 + fs * 0.6, y: ry - fs * 0.45, 'text-anchor': 'middle', 'font-size': fs * 0.62, class: 'rot' }, bus, 'barramento');
+
+  // CPU (moldura)
+  const [cx, cy, cw, ch] = L.cpu;
+  const cpu = comp('cpu');
+  E('rect', { x: cx, y: cy, width: cw, height: ch, rx: 22, class: 'cpubox' }, cpu);
+  E('text', { x: cx + 22, y: cy + fs * 1.25, 'font-size': fs * 0.75, class: 'cpulbl' }, cpu, 'CPU — unidade central de processamento');
+
+  // linha de sinais de controle UC -> ULA
+  const uc = L.uc, ula = L.ula, yc = uc[1] + uc[3] * 0.24;
+  E('line', { id: 'ctl', x1: uc[0] + uc[2], y1: yc, x2: ula[0], y2: yc, class: 'ctl', style: 'opacity:0' }, svg);
+
+  // UC
+  const gu = comp('uc');
+  caixa(gu, uc, 'UC', ['Unidade de controle']);
+  tela(gu, uc, 'instrução', 'uc-val', 'uc-st');
+
+  // ULA
+  const ga = comp('ula');
+  caixa(ga, ula, 'ULA', ['Unidade lógica', 'e aritmética']);
+  tela(ga, ula, 'registrador R1', 'ula-val', 'ula-op');
+
+  // Memória
+  const [mx, my, mw, mh] = L.mem;
+  const gm = comp('mem');
+  E('rect', { x: mx, y: my, width: mw, height: mh, rx: 16, class: 'box' }, gm);
+  E('text', { x: mx + 22, y: my + fs * 1.25, 'font-size': fs * 0.9, class: 't' }, gm, 'Memória principal');
+  const gap = 12, cwid = (mw - 40 - gap * 3) / 4, chg = mh * 0.25;
+  const linhas = [my + mh * 0.38, my + mh * 0.68];
+  const CEL = [['i0', 0, 0, 'instr'], ['i1', 1, 0, 'instr'], ['i2', 2, 0, 'instr'], ['i3', 3, 0, 'instr'],
+               ['dA', 0, 1, 'dado'], ['dB', 1, 1, 'dado'], ['dC', 2, 1, 'dado']];
+  for (const [id, col, lin, tipo] of CEL) {
+    const g = E('g', { id: 'cel-' + id, class: 'cel ' + tipo }, gm);
+    const x = mx + 20 + col * (cwid + gap), y = linhas[lin];
+    E('rect', { x, y, width: cwid, height: chg, rx: 8 }, g);
+    E('text', { x: x + cwid / 2, y: y + chg / 2 + fs * 0.27, 'text-anchor': 'middle', 'font-size': fs * 0.72, class: 'mono' }, g, '·');
+  }
+  // legenda instrução/dado
+  const lg = E('g', { id: 'leg', style: 'opacity:0' }, gm);
+  const lx = mx + 20 + 3 * (cwid + gap) + 6, ly = linhas[1];
+  E('rect', { x: lx, y: ly + 4, width: fs * 0.55, height: fs * 0.55, rx: 3, fill: 'var(--rosa)', stroke: 'var(--vinho-claro)' }, lg);
+  E('text', { x: lx + fs * 0.8, y: ly + fs * 0.55, 'font-size': fs * 0.58, class: 's' }, lg, 'instrução');
+  E('rect', { x: lx, y: ly + chg - fs * 0.62, width: fs * 0.55, height: fs * 0.55, rx: 3, fill: 'var(--dado-claro)', stroke: 'var(--dado-borda)' }, lg);
+  E('text', { x: lx + fs * 0.8, y: ly + chg - fs * 0.12, 'font-size': fs * 0.58, class: 's' }, lg, 'dado');
+
+  // Entrada
+  const gi = comp('inp');
+  caixa(gi, L.inp, 'Entrada', ['teclado, mouse, sensores'], 0.95);
+  const [ix, iy, iw, ih] = L.inp;
+  const kw = iw * 0.62, kh = ih * 0.3, kx = ix + (iw - kw) / 2, ky = iy + ih * 0.58;
+  E('rect', { x: kx, y: ky, width: kw, height: kh, rx: 8, class: 'tela' }, gi);
+  for (let r = 0; r < 2; r++) for (let c = 0; c < 8; c++)
+    E('rect', { x: kx + 8 + c * (kw - 16) / 8, y: ky + 7 + r * (kh - 10) / 2, width: (kw - 16) / 8 - 5, height: (kh - 10) / 2 - 6, rx: 3, class: 'tecla' }, gi);
+
+  // Saída
+  const go = comp('out');
+  caixa(go, L.out, 'Saída', ['monitor, impressora, rede'], 0.95);
+  const [ox, oy, ow, oh] = L.out;
+  const sw = ow * 0.46, sh = oh * 0.34, sx = ox + (ow - sw) / 2, sy = oy + oh * 0.55;
+  E('rect', { x: sx, y: sy, width: sw, height: sh, rx: 6, fill: 'var(--tinta)' }, go);
+  E('rect', { x: sx + sw * 0.4, y: sy + sh, width: sw * 0.2, height: oh * 0.06, fill: 'var(--tinta2)' }, go);
+  E('text', { id: 'out-val', x: sx + sw / 2, y: sy + sh / 2 + fs * 0.32, 'text-anchor': 'middle', 'font-size': fs * 0.95, class: 'mono', fill: '#9FE3B0' }, go, '');
+
+  // etiqueta do gargalo
+  E('text', { id: 'gargalo', x: (xm + rx1) / 2, y: ry - fs * 0.45, 'text-anchor': 'middle', 'font-size': fs * 0.62, class: 'tag', style: 'opacity:0' }, svg, '⚠ gargalo de von Neumann');
+
+  E('g', { id: 'pacotes' }, svg);
+}
+function caixa(g, b, titulo, sub, esc = 1) {
+  const [x, y, w, h] = b, fs = lay.fs;
+  E('rect', { x, y, width: w, height: h, rx: 16, class: 'box' }, g);
+  E('text', { x: x + w / 2, y: y + fs * 1.55 * esc, 'text-anchor': 'middle', 'font-size': fs * 1.3 * esc, class: 't' }, g, titulo);
+  sub.forEach((s, i) => E('text', { x: x + w / 2, y: y + fs * (2.45 + i * 0.8) * esc, 'text-anchor': 'middle', 'font-size': fs * 0.66, class: 's' }, g, s));
+}
+function tela(g, b, rotulo, idVal, idSt) {
+  const [x, y, w, h] = b, fs = lay.fs, ty = y + h * 0.42;
+  E('rect', { x: x + 16, y: ty, width: w - 32, height: fs * 3.9, rx: 10, class: 'tela' }, g);
+  E('text', { x: x + w / 2, y: ty + fs * 0.85, 'text-anchor': 'middle', 'font-size': fs * 0.55, class: 'rot' }, g, rotulo);
+  E('text', { id: idVal, x: x + w / 2, y: ty + fs * 2.05, 'text-anchor': 'middle', 'font-size': fs * 1.05, class: 'mono', fill: 'var(--vinho)' }, g, '—');
+  E('text', { id: idSt, x: x + w / 2, y: ty + fs * 3.2, 'text-anchor': 'middle', 'font-size': fs * 0.6, class: 's', 'font-style': 'italic' }, g, '');
+}
+
+// ---------- motor de etapas ----------
+let ficha = 0; // token de execução
+let pausado = false; // congelada no meio (botão Pausar)
+const CANCEL = Symbol('cancel');
+function ctx(inst) {
+  const tok = ficha, rapido = inst || REDUZ;
+  const c = {
+    inst,
+    ok() { if (tok !== ficha) throw CANCEL; },
+    async espera(ms) {   // pausável: o tempo só corre enquanto não está pausado
+      if (inst) return;
+      let f = ms;
+      while (f > 0) { await new Promise(r => setTimeout(r, 50)); c.ok(); if (!pausado) f -= 50; }
+    },
+    async surge(...ids) {
+      const els = ids.map(i => $('c-' + i) || $(i));
+      if (rapido) { els.forEach(e => e.style.opacity = 1); return; }
+      await Promise.all(els.map(e => e.animate(
+        [{ opacity: 0, transform: 'scale(.92)' }, { opacity: 1, transform: 'scale(1)' }],
+        { duration: 650, easing: 'cubic-bezier(.2,.8,.2,1)', fill: 'forwards' }).finished.then(() => { e.style.opacity = 1; })));
+      c.ok();
+    },
+    texto(id, v) {
+      const e = $(id); e.textContent = v;
+      if (!rapido) e.animate([{ opacity: .15 }, { opacity: 1 }], { duration: 450 });
+    },
+    celula(id, v, lida) {
+      const g = $('cel-' + id);
+      if (v != null) { g.querySelector('text').textContent = v; g.classList.add('cheia'); }
+      if (lida) {
+        document.querySelectorAll('.cel.lido').forEach(x => x.classList.remove('lido'));
+        g.classList.add('lido');
+      }
+      if (!rapido && v != null) g.animate([{ opacity: .2 }, { opacity: 1 }], { duration: 380 });
+    },
+    async pacote(rotulo, tipo, a, b, ms) {
+      if (rapido) return;
+      const fs = lay.fs, p = rota(a, b);
+      const g = E('g', { class: 'pk ' + tipo }, $('pacotes'));
+      const w = fs * 0.62 * Math.max(2, rotulo.length) + fs * 0.9, h = fs * 1.45;
+      E('rect', { x: -w / 2, y: -h / 2, width: w, height: h, rx: h / 2 }, g);
+      E('text', { x: 0, y: fs * 0.3, 'text-anchor': 'middle', 'font-size': fs * 0.8 }, g, rotulo);
+      const acc = [0];
+      for (let i = 1; i < p.length; i++) acc.push(acc[i - 1] + Math.hypot(p[i][0] - p[i - 1][0], p[i][1] - p[i - 1][1]));
+      const tot = acc[acc.length - 1] || 1;
+      const kf = p.map((q, i) => ({ transform: `translate(${q[0]}px,${q[1]}px)`, opacity: (i === 0 || i === p.length - 1) ? 0.15 : 1, offset: acc[i] / tot }));
+      const dur = ms || Math.max(1100, tot / lay.W * 2300);
+      await g.animate(kf, { duration: dur, easing: 'ease-in-out', fill: 'forwards' }).finished.catch(() => {});
+      g.remove(); c.ok();
+    },
+    async sinal() {
+      if (rapido) return;
+      const l = $('ctl'), fs = lay.fs;
+      const x1 = +l.getAttribute('x1'), x2 = +l.getAttribute('x2'), y = +l.getAttribute('y1');
+      const d = E('circle', { r: fs * 0.32, fill: 'var(--vinho)' }, $('pacotes'));
+      await d.animate([{ transform: `translate(${x1}px,${y}px)` }, { transform: `translate(${x2}px,${y}px)` }],
+        { duration: 550, iterations: 2, easing: 'ease-in-out', fill: 'forwards' }).finished.catch(() => {});
+      d.remove(); c.ok();
+    }
+  };
+  return c;
+}
+
+const ETAPAS = [
+  { cap: 'Em 1945, John von Neumann descreveu um computador organizado em componentes, cada um com uma única tarefa. Quase todo computador de uso geral ainda segue esse desenho.',
+    run: async c => {} },
+  { cap: 'Memória principal: guarda os programas a executar e os dados a processar.',
+    run: async c => { await c.surge('mem'); } },
+  { cap: 'Unidade de controle (UC): lê as instruções da memória e envia sinais de controle aos demais componentes.',
+    run: async c => { await c.surge('uc'); } },
+  { cap: 'Unidade lógica e aritmética (ULA): realiza as operações lógicas e aritméticas sobre os dados.',
+    run: async c => { await c.surge('ula'); } },
+  { cap: 'Juntas, a unidade de controle e a ULA formam a CPU — a unidade central de processamento.',
+    run: async c => { await c.surge('cpu', 'ctl'); } },
+  { cap: 'Entrada (teclado, mouse, sensores) e saída (monitor, impressora, rede) ligam o computador ao mundo.',
+    run: async c => { await c.surge('inp', 'out'); } },
+  { cap: 'Todos se comunicam por um mesmo caminho compartilhado: o barramento.',
+    run: async c => { await c.surge('bus'); await c.pacote('', 'neutro', 'inp', 'out', 1600); } },
+  { cap: 'A grande ideia: instruções e dados ficam na mesma memória. É o modelo de programa armazenado — o computador pode ler o próprio programa.',
+    run: async c => {
+      const P = [['i0', '0: LOAD A'], ['i1', '1: ADD B'], ['i2', '2: STORE C'], ['i3', '3: OUT C'], ['dA', 'A: 5'], ['dB', 'B: 3'], ['dC', 'C: ?']];
+      for (const [id, v] of P) { c.celula(id, v); await c.espera(260); }
+      await c.surge('leg');
+    } },
+  { cap: 'Vamos executar o programa. Primeiro a UC busca a instrução 0 na memória, passando pelo barramento.',
+    run: async c => {
+      c.texto('uc-st', 'buscando…'); c.celula('i0', null, true);
+      await c.pacote('LOAD A', 'instr', 'mem', 'uc');
+      c.texto('uc-val', 'LOAD A'); c.texto('uc-st', 'decodificando…');
+    } },
+  { cap: 'A UC decodifica "carregar A" e envia sinais de controle. O dado A = 5 viaja da memória até a ULA.',
+    run: async c => {
+      c.texto('uc-st', 'sinais de controle'); await c.sinal();
+      c.celula('dA', null, true);
+      await c.pacote('5', 'dado', 'mem', 'ula');
+      c.texto('ula-val', '5'); c.texto('ula-op', 'carregou A');
+    } },
+  { cap: 'Próxima instrução: ADD B. A UC busca a instrução, o dado B = 3 chega, e a ULA faz a conta: 5 + 3 = 8.',
+    run: async c => {
+      c.texto('uc-st', 'buscando…'); c.celula('i1', null, true);
+      await c.pacote('ADD B', 'instr', 'mem', 'uc');
+      c.texto('uc-val', 'ADD B'); c.texto('uc-st', 'sinais de controle'); await c.sinal();
+      c.celula('dB', null, true);
+      await c.pacote('3', 'dado', 'mem', 'ula');
+      c.texto('ula-op', '5 + 3 = 8'); await c.espera(500); c.texto('ula-val', '8');
+    } },
+  { cap: 'STORE C: o resultado sai da ULA e é armazenado de volta na memória, no endereço de C.',
+    run: async c => {
+      c.texto('uc-st', 'buscando…'); c.celula('i2', null, true);
+      await c.pacote('STORE C', 'instr', 'mem', 'uc');
+      c.texto('uc-val', 'STORE C'); c.texto('uc-st', 'sinais de controle'); await c.sinal();
+      await c.pacote('8', 'dado', 'ula', 'mem');
+      c.celula('dC', 'C: 8', true); c.texto('ula-op', 'resultado salvo');
+    } },
+  { cap: 'OUT C: o valor vai para a saída. Movimentar, processar e armazenar — as três operações de todo computador.',
+    run: async c => {
+      c.texto('uc-st', 'buscando…'); c.celula('i3', null, true);
+      await c.pacote('OUT C', 'instr', 'mem', 'uc');
+      c.texto('uc-val', 'OUT C'); c.texto('uc-st', 'sinais de controle'); await c.sinal();
+      c.celula('dC', null, true);
+      await c.pacote('8', 'dado', 'mem', 'out');
+      c.texto('out-val', '8'); c.texto('uc-st', 'programa concluído');
+    } },
+  { cap: 'Repare: instruções e dados disputam o mesmo barramento, e a CPU fica esperando. Esse é o gargalo de von Neumann — o fio condutor do semestre.',
+    run: async c => {
+      $('c-bus').classList.add('alerta');
+      c.texto('uc-st', 'esperando…'); c.texto('ula-op', 'esperando dados…');
+      await c.surge('gargalo');
+      if (!c.inst && !REDUZ) {
+        const fila = [['LOAD', 'instr', 'uc'], ['7', 'dado', 'ula'], ['ADD', 'instr', 'uc'], ['2', 'dado', 'ula'],
+                      ['SUB', 'instr', 'uc'], ['9', 'dado', 'ula'], ['JMP', 'instr', 'uc'], ['4', 'dado', 'ula']];
+        const vai = [];
+        for (const [r, t, d] of fila) { vai.push(c.pacote(r, t, 'mem', d, 3200)); await c.espera(380); }
+        await Promise.all(vai);
+      }
+    } },
+  { cap: 'Agora é com você: toque em qualquer componente para rever a sua função. Use ◀ para voltar a qualquer etapa.',
+    run: async c => {
+      if (c.inst || REDUZ) return;
+      for (const id of ['mem', 'uc', 'ula', 'inp', 'out']) {
+        $('c-' + id).animate([{ transform: 'scale(1)' }, { transform: 'scale(1.04)' }, { transform: 'scale(1)' }], { duration: 500 });
+        await c.espera(180);
+      }
+    } }
+];
+
+// ---------- narração (opcional; preenchida por tools/embutir_narracao.py) ----------
+const NARRACAO = /*NARRACAO*/null/*FIM-NARRACAO*/;
+const audio = new Audio();
+audio.preload = 'auto';
+let somLigado = !!NARRACAO, fimFala = null;
+if (NARRACAO) {
+  $('btnSom').style.display = '';
+  $('avisoVoz').style.display = 'block';
+  $('btnSom').onclick = () => {
+    somLigado = !somLigado;
+    $('btnSom').textContent = somLigado ? '🔊' : '🔇';
+    if (!somLigado) { audio.pause(); if (fimFala) fimFala(false); }   // não trava o avanço automático
+  };
+}
+function falar(i) {
+  audio.pause();
+  if (fimFala) fimFala(false);
+  if (!NARRACAO || !somLigado || !NARRACAO[i]) return Promise.resolve(false);
+  audio.src = NARRACAO[i];
+  return new Promise(res => {
+    let feito = false;
+    fimFala = v => { if (!feito) { feito = true; fimFala = null; res(v); } };
+    const fim = fimFala;
+    audio.onended = () => fim(true);
+    audio.onerror = () => fim(false);
+    audio.play().catch(() => fim(false));
+  });
+}
+
+// ---------- navegação ----------
+// tocando = avança sozinho ao fim de cada etapa · rodando = a etapa atual ainda anima/fala · pausado = congelada no meio
+let atual = 0, tocando = false, rodando = false;
+const leg = $('legenda'), dots = $('dots'), btnPlay = $('btnPlay');
+ETAPAS.forEach((_, i) => {
+  const d = document.createElement('button');
+  d.className = 'dot'; d.setAttribute('aria-label', 'Etapa ' + (i + 1));
+  d.onclick = () => navegar(i);
+  dots.appendChild(d);
+});
+function ui() {
+  [...dots.children].forEach((d, i) => d.className = 'dot' + (i < atual ? ' feito' : i === atual ? ' atual' : ''));
+  $('cont').textContent = (atual + 1) + ' / ' + ETAPAS.length;
+  $('btnAnt').disabled = atual === 0;
+  $('btnProx').disabled = atual === ETAPAS.length - 1;
+  btnPlay.textContent = pausado ? '▶ Continuar' : (tocando || rodando) ? '❚❚ Pausar' : (atual === ETAPAS.length - 1 ? '↺ De novo' : '▶ Play');
+  btnPlay.setAttribute('aria-label', btnPlay.textContent.slice(2));
+}
+async function ir(n, animar = true) {
+  ficha++;
+  if (pausado) { pausado = false; document.getAnimations().forEach(a => a.play()); }
+  atual = Math.max(0, Math.min(ETAPAS.length - 1, n));
+  fecharFicha();
+  desenhar();
+  leg.textContent = ETAPAS[atual].cap;
+  rodando = animar; ui();
+  try {
+    for (let i = 0; i < atual; i++) await ETAPAS[i].run(ctx(true));
+    const c0 = ctx(false);
+    const fala = animar ? falar(atual) : Promise.resolve(false);
+    await ETAPAS[atual].run(ctx(!animar));
+    const falou = await fala; c0.ok();   // espera a narração terminar antes de seguir
+    rodando = false; ui();
+    if (tocando) {
+      await ctx(false).espera(falou ? 700 : Math.max(2600, ETAPAS[atual].cap.length * 50));
+      if (atual < ETAPAS.length - 1) ir(atual + 1); else { tocando = false; ui(); }
+    }
+  } catch (e) { if (e !== CANCEL) throw e; }
+}
+function pausar() {
+  pausado = true;
+  audio.pause();
+  document.getAnimations().forEach(a => a.pause());
+  ui();
+}
+function continuar() {
+  pausado = false;
+  document.getAnimations().forEach(a => a.play());
+  if (audio.src && audio.currentTime > 0 && !audio.ended && somLigado && fimFala) audio.play().catch(() => {});
+  ui();
+}
+// ◀ ▶▶ e bolinhas: quem estava assistindo continua assistindo; quem estava parado vê só a etapa escolhida
+function navegar(n) {
+  if (n < 0 || n > ETAPAS.length - 1) return;
+  tocando = tocando && !pausado;
+  ir(n);
+}
+btnPlay.onclick = () => {
+  if (pausado) continuar();
+  else if (tocando || rodando) pausar();
+  else { tocando = true; ir(atual === ETAPAS.length - 1 ? 0 : atual + 1); }
+};
+$('btnAnt').onclick = () => navegar(atual - 1);
+$('btnProx').onclick = () => navegar(atual + 1);
+$('btnAssistir').onclick = () => { $('abertura').style.display = 'none'; tocando = true; ir(0); };
+addEventListener('keydown', e => {
+  if ($('abertura').style.display !== 'none') { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); $('btnAssistir').click(); } return; }
+  if (e.target.closest && e.target.closest('button') && (e.key === ' ' || e.key === 'Enter')) return;  // o próprio botão trata
+  if (e.key === 'ArrowRight') navegar(atual + 1);
+  else if (e.key === 'ArrowLeft') navegar(atual - 1);
+  else if (e.key === ' ') { e.preventDefault(); btnPlay.click(); }
+  else if (e.key === 'Escape') fecharFicha();
+});
+// só redesenha quando muda de paisagem para retrato (no celular, a barra de endereço dispara "resize" ao rolar)
+let rt;
+addEventListener('resize', () => {
+  clearTimeout(rt);
+  rt = setTimeout(() => {
+    const novo = (innerWidth / Math.max(1, innerHeight) < 0.85) ? LAY.ret : LAY.pais;
+    if (novo === lay) return;
+    tocando = tocando && !pausado;
+    ir(atual, false);
+  }, 250);
+});
+// aba escondida (trocou de app, bloqueou a tela): pausa em vez de seguir falando sozinho
+document.addEventListener('visibilitychange', () => { if (document.hidden && (tocando || rodando) && !pausado) pausar(); });
+
+// ---------- ficha de componente ----------
+const fichaEl = $('ficha');
+function fecharFicha() { fichaEl.classList.remove('on'); }
+fichaEl.querySelector('button').onclick = fecharFicha;
+svg.addEventListener('click', e => {
+  const g = e.target.closest('[data-info]');
+  if (!g || getComputedStyle(g).opacity < 0.5) return;
+  const [t, d] = INFO[g.dataset.info];
+  fichaEl.querySelector('b').textContent = t;
+  fichaEl.querySelector('p').textContent = d;
+  fichaEl.classList.add('on');
+});
+
+// ?etapa=N abre direto na etapa N (estado final, sem animar); ?captura=1 esconde a abertura e o som
+// (usado por tools/capturar_animacao.py para o crítico visual e para gerar vídeo).
+const qs = new URLSearchParams(location.search);
+window.__etapas = ETAPAS.length;
+window.__ir = (n, animar) => ir(n, animar);
+if (qs.has('captura')) { somLigado = false; $('abertura').style.display = 'none'; }
+if (qs.has('etapa')) {
+  $('abertura').style.display = 'none';
+  ir(Math.max(0, (+qs.get('etapa') || 1) - 1), false).then(() => { document.body.dataset.pronto = '1'; });
+} else {
+  desenhar();
+  leg.textContent = ETAPAS[0].cap;
+  ui();
+  document.body.dataset.pronto = '1';
+}
+})();
+</script>
+</body>
+</html>

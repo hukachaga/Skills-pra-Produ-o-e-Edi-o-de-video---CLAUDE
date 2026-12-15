@@ -1,0 +1,680 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reels animado — GPU x CPU</title>
+<!--
+  MOTOR DE REELS ANIMADO (vertical 1080x1920, baseado em tempo)
+  - Todo o quadro é função de t:  window.__render(t)  (determinístico: sem Math.random, sem transições CSS).
+  - ?render=1  palco 1:1 sem controles (usado por tools/renderizar_animacao.py)
+  - ?t=12.3    mostra o instante 12,3 s       ?zonas=1  mostra as áreas proibidas do Instagram
+  - ?capa=1    desenha a capa (função CAPA)
+  - TEMPOS é preenchido por "renderizar_animacao.py sincronizar" (início/fim de cada cena + palavras faladas).
+    Sem TEMPOS, usa a duração padrão (dur) de cada cena — bom para desenhar antes da narração.
+  - Cada cena: {id, dur, entrada?, montar(g) -> refs, quadro?(r, t, d, M), linha?(tl, r, d, M)}.
+    entrada: funde (padrão) | sobe | empurra | zoom | varre | corte — transição sobreposta com a cena anterior.
+    linha(): timeline do GSAP (gsap-estudio.min.js ao lado do index.html; os scripts copiam sozinhos).
+  - Biblioteca de efeitos: contar, digitar, frase/revelar/revelarFala, tracar, marcaTexto/marcar, enfase,
+    respirar, camera, codigo/focar (ver o bloco "Biblioteca de efeitos" no MOTOR).
+  O que muda de um Reels para outro: as cores (:root/COR), TAG, CENAS e CAPA. O resto é o motor.
+-->
+<style>
+:root{
+  --fundo:#0B1020; --fundo2:#16204A; --texto:#F4F6FB; --suave:#A3AECB;
+  --cpu:#FF8A3D; --gpu:#2EE6D6; --destaque:#FFD400; --ruim:#FF5A6E;
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:#05070D;color:var(--texto);font-family:"Segoe UI",Arial,sans-serif}
+#palco{width:1080px;height:1920px;position:relative;overflow:hidden;background:var(--fundo);transform-origin:0 0}
+#palco svg{position:absolute;inset:0;width:1080px;height:1920px}
+#cena{fill:var(--texto)}   /* cor herdada: o atributo fill de cada texto ainda vale */
+svg text{font-family:"Segoe UI","Segoe UI Black",Arial,sans-serif}
+.b9{font-weight:900} .b7{font-weight:700} .b6{font-weight:600}
+.anim{transform-box:fill-box;transform-origin:center}
+/* modo prévia */
+body.previa{display:flex;flex-direction:column;align-items:center;height:100vh;overflow:hidden}
+#moldura{flex:1;min-height:0;width:100%;display:flex;justify-content:center;align-items:flex-start;padding-top:8px}
+#caixa{position:relative;overflow:hidden;box-shadow:0 0 0 1px #2a3350,0 10px 40px rgba(0,0,0,.6);border-radius:12px}
+#ctrl{display:flex;gap:10px;align-items:center;padding:10px 16px;width:min(720px,100%);font-size:14px;color:var(--suave)}
+#ctrl button{font:inherit;font-weight:700;background:var(--gpu);color:#05070D;border:0;border-radius:8px;padding:8px 16px;cursor:pointer;min-width:84px}
+#ctrl input{flex:1}
+#ctrl label{display:flex;gap:4px;align-items:center;cursor:pointer}
+body.render #ctrl{display:none}
+body.render #caixa{border-radius:0;box-shadow:none}   /* cantos do vídeo limpos e determinísticos */
+</style>
+</head>
+<body>
+<div id="moldura"><div id="caixa"><div id="palco">
+  <svg id="cena" viewBox="0 0 1080 1920" xmlns="http://www.w3.org/2000/svg"></svg>
+</div></div></div>
+<div id="ctrl">
+  <button id="play">▶ Tocar</button>
+  <input id="barra" type="range" min="0" max="1000" value="0">
+  <span id="relogio">0,0 s</span>
+  <label><input id="zonas" type="checkbox"> zonas</label>
+</div>
+<audio id="voz" preload="auto"></audio>
+<script src="gsap-estudio.min.js"></script>
+<script>
+/* ======================= MOTOR (não mexer entre um Reels e outro) ======================= */
+const W = 1080, H = 1920, FPS = 30;
+// Áreas seguras do Instagram Reels: topo ~14% (nome, abas) e base ~25% (descrição, botões) ficam livres.
+// A legenda dinâmica (legendas.py --estilo reels --altura 0.72) ocupa a faixa LEGENDA.
+const ZONA = { topo: 270, base: 1440, legenda: [1250, 1400], conteudo: [290, 1230] };
+const TEMPOS = /*TEMPOS*/null/*FIM-TEMPOS*/;
+const AUDIO = "../narracao.wav";          // prévia com som (servidor local)
+const NS = "http://www.w3.org/2000/svg";
+const svg = document.getElementById("cena");
+const Q = new URLSearchParams(location.search);
+const carregando = [];
+
+function el(tag, at = {}, pai = svg) {
+  const e = document.createElementNS(NS, tag);
+  for (const k in at) e.setAttribute(k, at[k]);
+  pai.appendChild(e);
+  return e;
+}
+function grupo(pai = svg, cls = "") { return el("g", cls ? { class: cls } : {}, pai); }
+/** Texto com várias linhas ("\n"). at: x, y, size, anchor, lh (altura de linha em em), cls, fill */
+function texto(pai, s, at = {}) {
+  const t = el("text", {
+    x: at.x ?? 540, y: at.y ?? 0, "font-size": at.size ?? 64, "text-anchor": at.anchor ?? "middle",
+    class: at.cls ?? "b9", ...(at.fill ? { fill: at.fill } : {}), ...(at.ls ? { "letter-spacing": at.ls } : {}),
+  }, pai);
+  definirTexto(t, s, at.lh ?? 1.12);
+  return t;
+}
+/** Troca o conteúdo; aceita trechos coloridos: "Por que a {gpu|GPU}?" -> tspan com fill var(--gpu) */
+function definirTexto(t, s, lh = 1.12) {
+  if (t._s === s) return;
+  t._s = s;
+  while (t.firstChild) t.removeChild(t.firstChild);
+  const x = t.getAttribute("x");
+  String(s).split("\n").forEach((linha, i) => {
+    const ln = el("tspan", { x, dy: i ? lh + "em" : 0 }, t);
+    linha.split(/(\{[a-z]+\|[^}]*\})/).forEach(p => {
+      const m = p.match(/^\{([a-z]+)\|([^}]*)\}$/);
+      if (m) el("tspan", { fill: `var(--${m[1]})` }, ln).textContent = m[2];
+      else if (p) ln.appendChild(document.createTextNode(p));
+    });
+  });
+}
+function imagem(pai, src, x, y, w, h) {
+  carregando.push(new Promise(ok => { const i = new Image(); i.onload = i.onerror = ok; i.src = src; }));
+  return el("image", { href: src, x, y, width: w, height: h, preserveAspectRatio: "xMidYMid meet" }, pai);
+}
+const clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v));
+const lerp = (a, b, k) => a + (b - a) * k;
+const E = {
+  lin: k => k,
+  out: k => 1 - Math.pow(1 - k, 3),
+  inout: k => (k < .5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2),
+  back: k => { const c1 = 1.70158, c3 = c1 + 1; return 1 + c3 * Math.pow(k - 1, 3) + c1 * Math.pow(k - 1, 2); },
+};
+/** Progresso 0→1 entre os instantes a e b (com suavização). */
+function K(t, a, b, e = E.out) { if (b <= a) return t >= a ? 1 : 0; return e(clamp((t - a) / (b - a))); }
+/** Entrada padrão: k=0 invisível/deslocado, k=1 no lugar. */
+function surge(e, k, { dy = 50, dx = 0, esc = 0.9 } = {}) {
+  e.style.opacity = clamp(k);
+  e.style.transform = `translate(${(1 - k) * dx}px,${(1 - k) * dy}px) scale(${lerp(esc, 1, k)})`;
+}
+function estilo(e, props) { for (const k in props) e.style[k] = props[k]; }
+function attr(e, props) { for (const k in props) e.setAttribute(k, props[k]); }
+function numeroBR(n) { return Math.round(n).toString().replace(/\B(?=(\d{3})+(?!\d))/g, "."); }
+function norm(s) { return s.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[^a-z0-9]/g, ""); }
+
+/* ---------- Biblioteca de efeitos (determinísticos: chame dentro de quadro(r, t, d, M)) ---------- */
+// Curvas extras. Entrada padrão: E.out5 (rápida e macia). Ênfase 0→1→0: E.sino. Evite E.back em tudo.
+Object.assign(E, {
+  out5: k => 1 - Math.pow(1 - k, 5),
+  inout5: k => (k < .5 ? 16 * Math.pow(k, 5) : 1 - Math.pow(-2 * k + 2, 5) / 2),
+  elastico: k => (k <= 0 || k >= 1 ? clamp(k) : Math.pow(2, -10 * k) * Math.sin((k * 10 - .75) * (2 * Math.PI) / 3) + 1),
+  sino: k => Math.sin(Math.PI * clamp(k)),
+});
+/** Contador: escreve o valor entre `de` e `ate` conforme k (padrão: inteiro com ponto de milhar). */
+function contar(t, de, ate, k, fmt = numeroBR) { definirTexto(t, fmt(lerp(de, ate, clamp(k)))); }
+/** Máquina de escrever (texto simples, sem {cor|…}): mostra os primeiros caracteres conforme k. */
+function digitar(t, s, k, cursor = "▌") {
+  const n = Math.round(s.length * clamp(k));
+  definirTexto(t, s.slice(0, n) + (k > 0 && k < 1 ? cursor : ""));
+}
+/** Tipografia cinética: texto com uma unidade por palavra ({cor|trecho} conta como uma). Ex.:
+ *  r.f = frase(g, "o {destaque|clock} dita o ritmo", {y: 600, size: 80});   revelar(r.f, K(t, a, b, E.lin));  */
+function frase(pai, s, at = {}) {
+  const t = texto(pai, s, at);
+  t._pal = [];
+  t.querySelectorAll(":scope > tspan").forEach(ln => {
+    [...ln.childNodes].forEach(n => {
+      if (n.nodeType === 3) {
+        n.textContent.split(/(\s+)/).forEach(p => {
+          if (!p) return;
+          if (/^\s+$/.test(p)) { ln.insertBefore(document.createTextNode(p), n); return; }
+          const w = document.createElementNS(NS, "tspan"); w.textContent = p; ln.insertBefore(w, n); t._pal.push(w);
+        });
+        ln.removeChild(n);
+      } else t._pal.push(n);
+    });
+  });
+  t._s = null;   // definirTexto() depois disso refaz o texto e perde as palavras
+  return t;
+}
+/** Revela as palavras de frase() em sequência (k 0→1). apagado = opacidade das que ainda não entraram;
+ *  destaque = cor da palavra que acabou de entrar (ex.: "var(--destaque)"), opcional. */
+function revelar(f, k, { apagado = 0, destaque = null } = {}) {
+  const n = f._pal.length, x = clamp(k) * n;
+  f._pal.forEach((p, i) => {
+    p.setAttribute("fill-opacity", lerp(apagado, 1, clamp(x - i)));
+    if (destaque && !p._cor) p._cor = p.getAttribute("fill") || "";
+    if (destaque) { const atual = x > i && x < i + 1.6 && k < 1; atual ? p.setAttribute("fill", destaque) : (p._cor ? p.setAttribute("fill", p._cor) : p.removeAttribute("fill")); }
+  });
+}
+/** Revela as palavras de frase() quando o narrador/professor as diz: a i-ésima entra em M(chaves[i]). */
+function revelarFala(f, t, M, chaves, { antes = .12, dur = .25, apagado = 0 } = {}) {
+  let a = 0;
+  f._pal.forEach((p, i) => {
+    a = chaves[i] ? M(chaves[i], a + .3) - antes : a + .18;   // sem chave: entra logo depois da anterior
+    p.setAttribute("fill-opacity", lerp(apagado, 1, K(t, a, a + dur)));
+  });
+}
+/** Traço "à mão": revela o contorno de path/line/rect/circle/polyline de 0 a 1. */
+function tracar(e, k) {
+  if (e._L == null) e._L = e.getTotalLength ? e.getTotalLength() : 1000;
+  e.setAttribute("stroke-dasharray", `${e._L} ${e._L}`);
+  e.setAttribute("stroke-dashoffset", e._L * (1 - clamp(k)));
+  e.style.opacity = k > 0 ? 1 : 0;
+}
+/** Marca-texto atrás de um trecho (crie ANTES do texto para ficar atrás). marcar(m, k) cresce da esquerda. */
+function marcaTexto(pai, x, y, w, h, cor = "var(--destaque)", opac = .32) {
+  const m = el("rect", { x, y, width: 0, height: h, rx: h * .18, fill: cor, opacity: opac }, pai);
+  m._w = w; return m;
+}
+function marcar(m, k) { m.setAttribute("width", m._w * clamp(k)); }
+/** Ênfase: pulso de escala 1 → 1+amp → 1 em [a, a+dur]. Usa a propriedade CSS `scale`,
+ *  então soma com o transform de surge() (o elemento precisa de class "anim" para escalar no centro). */
+function enfase(e, t, a, dur = .5, amp = .08) { e.style.scale = String(1 + amp * E.sino(K(t, a, a + dur, E.lin))); }
+/** Movimento contínuo sutil (flutuar) para a cena não "congelar". Usa a propriedade CSS `translate`. */
+function respirar(e, t, amp = 6, periodo = 3.2, fase = 0) {
+  e.style.translate = `0px ${(amp * Math.sin((t / periodo + fase) * 2 * Math.PI)).toFixed(2)}px`;
+}
+/** Câmera: aproxima/afasta um grupo de conteúdo (k 0→1) de {s, x, y} a {s, x, y}; origem no centro do grupo. */
+function camera(g, k, de = { s: 1, x: 0, y: 0 }, ate = { s: 1.08, x: 0, y: 0 }) {
+  k = clamp(k);
+  g.style.transformBox = "fill-box"; g.style.transformOrigin = "center";
+  g.style.transform = `translate(${lerp(de.x ?? 0, ate.x ?? 0, k)}px,${lerp(de.y ?? 0, ate.y ?? 0, k)}px) scale(${lerp(de.s ?? 1, ate.s ?? 1, k)})`;
+}
+/** Bloco de código monoespaçado. focar(c, i, k) destaca a linha i (faixa + as outras apagam). */
+function codigo(pai, linhas, x, y, at = {}) {
+  const size = at.size ?? 40, lh = size * 1.5, w = at.w ?? 940, g = grupo(pai, "anim");
+  g.fundo = el("rect", { x: x - 32, y: y - size * 1.25, width: w, height: lh * linhas.length + size * .8, rx: 22,
+    fill: "rgba(0,0,0,.38)", stroke: "rgba(255,255,255,.12)", "stroke-width": 2 }, g);
+  g.faixa = el("rect", { x: x - 32, y: 0, width: w, height: lh, fill: at.cor ?? "var(--destaque)", opacity: 0 }, g);
+  g.ln = linhas.map((s, i) => {
+    const t = texto(g, s, { x, y: y + i * lh, size, anchor: "start", cls: "b6", fill: at.fill });
+    t.style.fontFamily = '"Cascadia Code","Cascadia Mono",Consolas,monospace'; t.style.whiteSpace = "pre";
+    return t;
+  });
+  g._y = y; g._lh = lh; g._size = size;
+  return g;
+}
+function focar(c, i, k) {
+  k = clamp(k);
+  c.faixa.setAttribute("y", c._y + i * c._lh - c._size * 1.08);
+  c.faixa.setAttribute("opacity", .16 * k);
+  c.ln.forEach((t, j) => t.setAttribute("fill-opacity", j === i ? 1 : lerp(1, .38, k)));
+}
+
+/* ---------- GSAP (opcional, arquivo gsap-estudio.min.js ao lado do index.html) ----------
+ * Uma cena/momento pode ter linha(tl, r, d, M) além de (ou no lugar de) quadro(): monte a timeline com
+ * posições ABSOLUTAS em segundos locais, ex.:
+ *   linha(tl, r, d, M) { tl.from(r.cpu, { opacity: 0, y: 60, duration: .5, ease: "expo.out" }, M("cpu", 1) - .15)
+ *                          .to(r.seta, { drawSVG: "100%", duration: .6 }, M("memor", 2)); }
+ * O motor cria a timeline PAUSADA uma vez e a cada quadro faz tl.seek(t local): continua determinístico.
+ * Plugins: DrawSVGPlugin (drawSVG), MotionPathPlugin (motionPath), CustomEase. Nada de repeat: -1 nem yoyo
+ * infinito (use repeat: N finito). Não anime com GSAP a mesma propriedade que quadro() mexe no mesmo elemento
+ * (surge/enfase/respirar usam style.transform/scale/translate/opacity).                                        */
+const G = window.gsap || null;
+if (G) {
+  G.config({ force3D: false, nullTargetWarn: false });
+  [window.DrawSVGPlugin, window.MotionPathPlugin, window.CustomEase].forEach(p => p && G.registerPlugin(p));
+}
+function criarLinha(c, d, M) {
+  if (!c.linha) return null;
+  if (!G) throw new Error(`"${c.id}" usa linha(), mas o GSAP não carregou (gsap-estudio.min.js ao lado do index.html).`);
+  const tl = G.timeline({ paused: true, defaults: { ease: "power3.out", duration: .45 } });
+  c.linha(tl, c._r, d, M);
+  if (tl.duration() > d + 5) console.warn(`"${c.id}": a timeline do GSAP dura ${tl.duration().toFixed(1)} s (> cena).`);
+  return tl;
+}
+
+/* Linha do tempo: TEMPOS (da narração) ou as durações padrão das cenas */
+let TL;
+function montarLinha() {
+  if (TEMPOS) return TEMPOS;
+  let t = 0;
+  const cenas = CENAS.map(c => { const o = { id: c.id, ini: t, fim: t + c.dur, palavras: [] }; t += c.dur; return o; });
+  return { total: t + 1.0, cenas };
+}
+/** Instante (local, em s) da 1ª palavra falada na cena que começa com `p`; senão `padrao`. */
+function marcador(tc) {
+  return (p, padrao, n = 1) => {
+    const alvo = norm(p);
+    for (const w of tc.palavras || []) if (norm(w.w).startsWith(alvo) && --n === 0) return w.i;
+    return padrao;
+  };
+}
+/* Transições entre cenas: cada cena escolhe como ENTRA (campo `entrada`); a anterior sai de forma coerente
+ * e as duas se sobrepõem durante a transição. Use 1–2 tipos por Reels, com intenção (ver guia-design.md). */
+const TRANS = {
+  funde:   { dur: .28, e: E.out },     // padrão: cruzamento com leve subida (continuidade)
+  sobe:    { dur: .32, e: E.out5 },    // nova ideia "chega" de baixo
+  empurra: { dur: .42, e: E.inout5 },  // sequência/lista: a nova empurra a anterior para a esquerda
+  zoom:    { dur: .36, e: E.out5 },    // aprofundar ("dentro do chip…")
+  varre:   { dur: .42, e: E.inout5 },  // virada/contraste: a nova cobre a anterior de baixo para cima
+  corte:   { dur: 0,   e: E.lin },     // corte seco (ritmo, impacto)
+};
+const trans = c => TRANS[c.entrada] || TRANS.funde;
+function limites(i) {
+  const ini = i === 0 ? 0 : TL.cenas[i].ini;
+  const prox = i + 1 < CENAS.length ? TL.cenas[i + 1].ini : TL.total + 1;
+  return { ini, prox, d: prox - ini };
+}
+function entrar(g, tipo, k) {
+  g.style.filter = "";
+  switch (tipo) {
+    case "corte":   g.style.opacity = 1; g.style.transform = ""; break;
+    case "empurra": g.style.opacity = 1; g.style.transform = `translateX(${((1 - k) * W).toFixed(1)}px)`; break;
+    case "varre":   g.style.opacity = 1; g.style.transform = `translateY(${((1 - k) * H).toFixed(1)}px)`; break;
+    case "zoom":    g.style.opacity = k; g.style.transform = `scale(${lerp(1.16, 1, k)})`; break;
+    case "sobe":    g.style.opacity = k; g.style.transform = `translateY(${((1 - k) * 90).toFixed(1)}px)`; break;
+    default:        g.style.opacity = k; g.style.transform = `translateY(${((1 - k) * 40).toFixed(1)}px)`;
+  }
+}
+function sair(g, tipo, k) {   // tipo = entrada da PRÓXIMA cena
+  const op = +g.style.opacity || 0;
+  switch (tipo) {
+    case "empurra": g.style.transform += ` translateX(${(-k * W).toFixed(1)}px)`; break;
+    case "varre":   g.style.transform += ` scale(${lerp(1, .9, k)})`; g.style.filter = `brightness(${lerp(1, .45, k)})`; break;
+    case "zoom":    g.style.opacity = op * (1 - k); g.style.transform += ` scale(${lerp(1, .86, k)})`; break;
+    case "sobe":    g.style.opacity = op * (1 - k); g.style.transform += ` translateY(${(-k * 60).toFixed(1)}px)`; break;
+    default:        g.style.opacity = op * (1 - k);
+  }
+}
+function render(t) {
+  t = clamp(t, 0, TL.total);
+  FUNDO && FUNDO.quadro(t);
+  CENAS.forEach((c, i) => {
+    const { ini, prox, d } = limites(i);
+    const nova = CENAS[i + 1], ts = nova ? trans(nova) : null;
+    const vis = t >= ini && t < prox + (ts ? ts.dur : 0);
+    c._g.style.display = vis ? "" : "none";
+    if (!vis) return;
+    const lt = t - ini, te = trans(c);
+    entrar(c._g, c.entrada || "funde", i === 0 || !te.dur ? 1 : te.e(clamp(lt / te.dur)));
+    if (nova && t >= prox && ts.dur) sair(c._g, nova.entrada || "funde", ts.e(clamp((t - prox) / ts.dur)));
+    if (c._tl) c._tl.seek(lt);
+    if (c.quadro) c.quadro(c._r, lt, d, c._M, t);
+  });
+}
+function desenharZonas() {
+  const z = grupo(svg); z.id = "zonas";
+  el("rect", { x: 0, y: 0, width: W, height: ZONA.topo, fill: "rgba(255,0,60,.28)" }, z);
+  el("rect", { x: 0, y: ZONA.base, width: W, height: H - ZONA.base, fill: "rgba(255,0,60,.28)" }, z);
+  el("rect", { x: 0, y: ZONA.legenda[0], width: W, height: ZONA.legenda[1] - ZONA.legenda[0], fill: "rgba(255,212,0,.22)" }, z);
+  texto(z, "INTERFACE DO INSTAGRAM", { y: 150, size: 34, fill: "#fff" });
+  texto(z, "LEGENDA DINÂMICA", { y: 1340, size: 34, fill: "#fff" });
+  texto(z, "DESCRIÇÃO / BOTÕES", { y: 1700, size: 34, fill: "#fff" });
+  z.style.pointerEvents = "none";
+  return z;
+}
+
+/* ======================= CONTEÚDO DESTE REELS ======================= */
+const TAG = "IA  •  HARDWARE";
+
+// Fundo comum: degradê, grade sutil, etiqueta do tema (abaixo da zona do topo)
+const FUNDO = {
+  montar() {
+    const defs = el("defs");
+    defs.innerHTML = `
+      <radialGradient id="gFundo" cx="50%" cy="38%" r="75%"><stop offset="0" stop-color="#1B2758"/><stop offset="1" stop-color="#0B1020"/></radialGradient>
+      <pattern id="pGrade" width="60" height="60" patternUnits="userSpaceOnUse"><path d="M60 0H0V60" fill="none" stroke="#ffffff" stroke-opacity=".05" stroke-width="2"/></pattern>
+      <filter id="fBrilho" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="14" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>`;
+    el("rect", { width: W, height: H, fill: "url(#gFundo)" });
+    this.grade = el("rect", { width: W, height: H + 60, fill: "url(#pGrade)" });
+    const tag = grupo();
+    el("rect", { x: 540 - 190, y: 296, width: 380, height: 62, rx: 31, fill: "rgba(255,255,255,.08)", stroke: "rgba(255,255,255,.18)", "stroke-width": 2 }, tag);
+    texto(tag, TAG, { y: 339, size: 30, cls: "b7", fill: "var(--suave)", ls: 4 });
+  },
+  quadro(t) { this.grade.setAttribute("y", -((t * 12) % 60)); },  // grade desliza devagar
+};
+
+/* Peças reutilizáveis */
+function chip(pai, cx, cy, tam, cor) {
+  const g = grupo(pai);
+  for (let i = 0; i < 7; i++) {
+    const p = -tam / 2 + tam * (i + 1) / 8;
+    for (const [x, y, w, h] of [[cx + p - 7, cy - tam / 2 - 26, 14, 26], [cx + p - 7, cy + tam / 2, 14, 26],
+                                [cx - tam / 2 - 26, cy + p - 7, 26, 14], [cx + tam / 2, cy + p - 7, 26, 14]])
+      el("rect", { x, y, width: w, height: h, rx: 3, fill: cor, opacity: .55 }, g);
+  }
+  el("rect", { x: cx - tam / 2, y: cy - tam / 2, width: tam, height: tam, rx: 28, fill: "#121A36", stroke: cor, "stroke-width": 6 }, g);
+  return g;
+}
+function pessoa(pai, cx, cy, s, cor) {
+  const g = grupo(pai);
+  el("circle", { cx, cy: cy - s * 0.55, r: s * 0.32, fill: cor }, g);
+  el("path", { d: `M${cx - s * .55} ${cy + s * .75} Q${cx - s * .55} ${cy - s * .1} ${cx} ${cy - s * .1} Q${cx + s * .55} ${cy - s * .1} ${cx + s * .55} ${cy + s * .75} Z`, fill: cor }, g);
+  return g;
+}
+function barra(pai, x, y, w, h, cor, rotulo) {
+  const g = grupo(pai);
+  el("rect", { x, y, width: w, height: h, rx: h / 2, fill: "rgba(255,255,255,.1)" }, g);
+  const f = el("rect", { x, y, width: 0, height: h, rx: h / 2, fill: cor }, g);
+  const r = texto(g, rotulo, { x, y: y - 18, size: 46, anchor: "start", cls: "b7" });
+  return { g, f, r, w, h, x, y };
+}
+function encher(b, k) { b.f.setAttribute("width", Math.max(b.h * (k > 0 ? 1 : 0), b.w * clamp(k))); }
+
+const CENAS = [
+  { id: "c01", dur: 3.6,   // GANCHO: já visível no 1º quadro
+    montar(g) {
+      const r = {};
+      r.t1 = texto(g, "Por que a {destaque|IA}", { y: 500, size: 104 });
+      r.t2 = texto(g, "treina na {gpu|GPU}", { y: 625, size: 104 });
+      r.t3 = texto(g, "e não na {cpu|CPU}?", { y: 750, size: 104 });
+      [r.t1, r.t2, r.t3].forEach(e => e.classList.add("anim"));
+      r.img = grupo(g, "anim");
+      el("ellipse", { cx: 540, cy: 1020, rx: 360, ry: 150, fill: "var(--gpu)", opacity: .16, filter: "url(#fBrilho)" }, r.img);
+      imagem(r.img, "../img/placa_de_video.png", 200, 790, 680, 450);
+      return r;
+    },
+    quadro(r, t, d, M) {
+      surge(r.t1, 1 - 0.0 * t);
+      surge(r.t2, K(t, 0, .35, E.back), { dy: 0, esc: .6 });
+      surge(r.t3, K(t, .45, .8, E.back), { dy: 0, esc: .6 });   // a pergunta inteira fica legível em < 1 s
+      surge(r.img, K(t, .1, .6), { dy: 120 });
+      r.img.style.transform += ` translateY(${Math.sin(t * 2.2) * 8}px)`;
+    } },
+
+  { id: "c02", dur: 4.5,   // núcleo da CPU é mais rápido… o segredo é o tipo de conta
+    montar(g) {
+      const r = {};
+      r.titulo = texto(g, "1 núcleo contra 1 núcleo", { y: 470, size: 66 });
+      r.cpu = barra(g, 140, 600, 800, 70, "var(--cpu)", "Núcleo de CPU");
+      r.gpu = barra(g, 140, 780, 800, 70, "var(--gpu)", "Núcleo de GPU");
+      r.raio = texto(g, "mais rápido!", { x: 940, y: 560, size: 46, anchor: "end", fill: "var(--cpu)" });
+      r.seg = grupo(g, "anim");
+      el("rect", { x: 90, y: 930, width: 900, height: 250, rx: 36, fill: "rgba(255,212,0,.1)", stroke: "var(--destaque)", "stroke-width": 4 }, r.seg);
+      texto(r.seg, "O segredo está no", { y: 1025, size: 58, cls: "b7" });
+      texto(r.seg, "{destaque|TIPO DE CONTA}", { y: 1115, size: 74 });
+      return r;
+    },
+    quadro(r, t, d, M) {
+      surge(r.titulo, K(t, 0, .4));
+      encher(r.cpu, K(t, .2, 1.4, E.inout));
+      encher(r.gpu, 0.42 * K(t, .2, 1.4, E.inout));
+      surge(r.raio, K(t, 1.2, 1.6, E.back), { dy: 0, esc: .4 });
+      const s = M("segredo", 2.4);
+      surge(r.seg, K(t, s - .25, s + .2, E.back), { dy: 0, esc: .7 });
+    } },
+
+  { id: "c03", dur: 7.0,   // multiplicar matrizes
+    montar(g) {
+      const r = { A: [], B: [], C: [] };
+      r.titulo = texto(g, "Treinar IA =\n{destaque|multiplicar matrizes}", { y: 450, size: 76, lh: 1.15 });
+      const tam = 48, gap = 8, lado = 4 * tam + 3 * gap;   // 216
+      const y0 = 670, xs = [100, 432, 764];
+      const mat = (x, arr, cor) => {
+        for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) {
+          const c = el("rect", { x: x + j * (tam + gap), y: y0 + i * (tam + gap), width: tam, height: tam, rx: 10, fill: cor, opacity: .25 }, g);
+          arr.push(c);
+        }
+      };
+      mat(xs[0], r.A, "var(--cpu)"); mat(xs[1], r.B, "var(--gpu)"); mat(xs[2], r.C, "var(--destaque)");
+      texto(g, "×", { x: (xs[0] + lado + xs[1]) / 2, y: y0 + lado / 2 + 26, size: 80 });
+      texto(g, "=", { x: (xs[1] + lado + xs[2]) / 2, y: y0 + lado / 2 + 26, size: 80 });
+      r.bilhoes = texto(g, "bilhões de {destaque|×} e {destaque|+}", { y: 1030, size: 70 });
+      r.indep = grupo(g, "anim");
+      el("rect", { x: 165, y: 1085, width: 750, height: 96, rx: 48, fill: "var(--gpu)" }, r.indep);
+      texto(r.indep, "quase todas INDEPENDENTES", { y: 1150, size: 48, fill: "#06101A" });
+      [r.bilhoes].forEach(e => e.classList.add("anim"));
+      return r;
+    },
+    quadro(r, t, d, M) {
+      surge(r.titulo, K(t, 0, .4));
+      const tb = M("bilh", d * .45);
+      // antes de "bilhões": varre célula a célula (linha de A × coluna de B -> 1 célula de C)
+      const passo = 0.22, n = Math.floor(clamp((t - .6) / passo, 0, 16));
+      const todas = t >= tb;
+      for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) {
+        const idx = i * 4 + j, atual = !todas && t > .6 && idx === n;
+        r.A[idx].setAttribute("opacity", (atual && false) || (!todas && t > .6 && Math.floor(n / 4) === i) ? 1 : .25);
+        r.B[idx].setAttribute("opacity", !todas && t > .6 && n % 4 === j ? 1 : .25);
+        const feito = todas ? K(t, tb + 0.02 * idx, tb + 0.02 * idx + .2) : (t > .6 && idx < n ? .6 : idx === n && t > .6 ? 1 : 0);
+        r.C[idx].setAttribute("opacity", lerp(.25, 1, feito));
+      }
+      surge(r.bilhoes, K(t, tb - .1, tb + .3, E.back), { dy: 0, esc: .6 });
+      const ti = M("independ", d * .75);
+      surge(r.indep, K(t, ti - .2, ti + .2, E.back), { dy: 0, esc: .6 });
+    } },
+
+  { id: "c04", dur: 7.0,   // CPU: poucos núcleos potentes, uma tarefa depois da outra
+    montar(g) {
+      const r = { cores: [] };
+      r.titulo = texto(g, "{cpu|CPU}", { y: 470, size: 120 });
+      r.sub = texto(g, "6 a 24 núcleos potentes", { y: 545, size: 52, cls: "b7", fill: "var(--suave)" });
+      r.chip = chip(g, 540, 850, 520, "var(--cpu)");
+      const tam = 104, gap = 16;
+      for (let i = 0; i < 2; i++) for (let j = 0; j < 4; j++) {
+        const x = 540 - (4 * tam + 3 * gap) / 2 + j * (tam + gap), y = 850 - (2 * tam + gap) / 2 + i * (tam + gap);
+        r.cores.push(el("rect", { x, y, width: tam, height: tam, rx: 18, fill: "var(--cpu)", opacity: .35 }, g));
+      }
+      r.seq = grupo(g, "anim");
+      el("rect", { x: 160, y: 1146, width: 760, height: 80, rx: 40, fill: "rgba(255,138,61,.16)", stroke: "var(--cpu)", "stroke-width": 3 }, r.seq);
+      texto(r.seq, "uma tarefa depois da outra", { y: 1203, size: 46, cls: "b7" });
+      return r;
+    },
+    quadro(r, t, d, M) {
+      surge(r.titulo, K(t, 0, .35, E.back), { dy: 0, esc: .6 });
+      surge(r.sub, K(t, M("poucos", .5) - .1, M("poucos", .5) + .3));
+      surge(r.chip, K(t, .1, .5), { dy: 0, esc: .85 });
+      const tc = M("complic", d * .55);
+      r.cores.forEach((c, i) => {
+        const k = K(t, .4 + i * .08, .7 + i * .08);
+        // depois de "complicadas": um núcleo pisca de cada vez (sequencial)
+        const turno = t > tc ? Math.floor((t - tc) / .28) % 8 === i : false;
+        c.setAttribute("opacity", t > tc ? (turno ? 1 : .3) : lerp(0, .85, k));
+      });
+      const td = M("depois", d * .75);
+      surge(r.seq, K(t, td - .3, td + .1, E.back), { dy: 0, esc: .7 });
+    } },
+
+  { id: "c05", dur: 6.0,   // GPU: milhares de núcleos simples (RTX 3060: 3.584)
+    montar(g) {
+      const r = { cores: [] };
+      r.titulo = texto(g, "{gpu|GPU}", { y: 470, size: 120 });
+      r.sub = texto(g, "milhares de núcleos simples", { y: 545, size: 52, cls: "b7", fill: "var(--suave)" });
+      r.chip = chip(g, 540, 868, 500, "var(--gpu)");
+      const n = 32, tam = 12, gap = 3, lado = n * tam + (n - 1) * gap;   // 32×28 = 896 quadradinhos
+      for (let i = 0; i < 28; i++) for (let j = 0; j < n; j++) {
+        const x = 540 - lado / 2 + j * (tam + gap), y = 868 - (28 * tam + 27 * gap) / 2 + i * (tam + gap);
+        r.cores.push([el("rect", { x, y, width: tam, height: tam, rx: 2, fill: "var(--gpu)", opacity: 0 }, g), i + j]);
+      }
+      r.cont = texto(g, "0", { y: 1212, size: 72, fill: "var(--gpu)" });
+      r.nota = texto(g, "RTX 3060  •  cada quadradinho = 4", { y: 545, size: 46, cls: "b7" });
+      return r;
+    },
+    quadro(r, t, d, M) {
+      surge(r.titulo, K(t, 0, .35, E.back), { dy: 0, esc: .6 });
+      surge(r.sub, K(t, .3, .7) * (1 - K(t, M("rtx", d * .5) - .1, M("rtx", d * .5) + .2)));
+      surge(r.chip, K(t, .1, .5), { dy: 0, esc: .85 });
+      const onda = K(t, .5, 2.0, E.lin) * 62;   // diagonal i+j vai de 0 a 59
+      r.cores.forEach(([c, diag]) => c.setAttribute("opacity", clamp((onda - diag) / 3) * .9));
+      const tr = M("rtx", d * .5);
+      const kc = K(t, tr, tr + .9, E.out);
+      definirTexto(r.cont, t < tr - .2 ? "milhares" : numeroBR(3584 * kc) + " núcleos CUDA");
+      surge(r.cont, t < tr - .2 ? K(t, 1.0, 1.4) : 1, { dy: 20 });
+      surge(r.nota, K(t, tr + .2, tr + .5));
+    } },
+
+  { id: "c06", dur: 5.0,   // mais lentos, mas todos ao mesmo tempo: paralelismo
+    montar(g) {
+      const r = {};
+      r.titulo = texto(g, "Mais lentos, mas\n{destaque|TODOS AO MESMO TEMPO}", { y: 450, size: 66, lh: 1.2 });
+      r.cpu = barra(g, 140, 720, 800, 80, "var(--cpu)", "CPU  (poucas contas por vez)");
+      r.gpu = barra(g, 140, 910, 800, 80, "var(--gpu)", "GPU  (milhares de contas por vez)");
+      r.ok = texto(g, "✓", { x: 915, y: 975, size: 64, anchor: "end", fill: "#06101A" });
+      r.par = texto(g, "PARALELISMO", { y: 1170, size: 110, fill: "var(--destaque)" });
+      [r.ok, r.par].forEach(e => e.classList.add("anim"));
+      return r;
+    },
+    quadro(r, t, d, M) {
+      surge(r.titulo, K(t, 0, .4));
+      const k0 = M("todos", 1.0) - .3;
+      encher(r.cpu, 0.22 * K(t, k0, d, E.lin));
+      encher(r.gpu, K(t, k0, k0 + 1.2, E.inout));
+      surge(r.ok, K(t, k0 + 1.2, k0 + 1.5, E.back), { dy: 0, esc: .3 });
+      const tp = M("paralel", d * .7);
+      surge(r.par, K(t, tp - .25, tp + .2, E.back), { dy: 0, esc: .5 });
+    } },
+
+  { id: "c07", dur: 8.0,   // analogia: 1 professor genial x 1.000 monitores
+    montar(g) {
+      const r = { mon: [] };
+      r.titulo = texto(g, "Corrigir {destaque|1.000 provas}", { y: 440, size: 70 });
+      r.prof = grupo(g, "anim");
+      el("rect", { x: 70, y: 490, width: 940, height: 290, rx: 30, fill: "rgba(255,138,61,.1)", stroke: "var(--cpu)", "stroke-width": 3 }, r.prof);
+      pessoa(r.prof, 190, 640, 120, "var(--cpu)");
+      texto(r.prof, "1 professor genial", { x: 300, y: 600, size: 50, anchor: "start" });
+      r.pb = barra(r.prof, 300, 660, 640, 40, "var(--cpu)", "");
+      r.pc = texto(r.prof, "0 / 1.000", { x: 300, y: 750, size: 44, anchor: "start", cls: "b7", fill: "var(--cpu)" });
+      r.monG = grupo(g, "anim");
+      el("rect", { x: 70, y: 800, width: 940, height: 425, rx: 30, fill: "rgba(46,230,214,.08)", stroke: "var(--gpu)", "stroke-width": 3 }, r.monG);
+      texto(r.monG, "1.000 monitores", { x: 110, y: 868, size: 50, anchor: "start" });
+      r.mc = texto(r.monG, "", { x: 970, y: 868, size: 50, anchor: "end", fill: "var(--gpu)" });
+      for (let i = 0; i < 20; i++) for (let j = 0; j < 50; j++)   // 50 × 20 = 1.000 bolinhas
+        r.mon.push(el("circle", { cx: 116 + j * 17.5, cy: 912 + i * 15.6, r: 6.6, fill: "var(--gpu)", opacity: .45 }, r.monG));
+      return r;
+    },
+    quadro(r, t, d, M) {
+      surge(r.titulo, K(t, 0, .4));
+      surge(r.prof, K(t, M("professor", 1.2) - .3, M("professor", 1.2) + .1));
+      const tm = M("monitores", 2.6);
+      surge(r.monG, K(t, tm - .3, tm + .1));
+      // o professor corrige ~1 prova a cada 0,8 s; os monitores, todas juntas
+      const pk = Math.max(0, Math.floor((t - M("professor", 1.2)) / .8));
+      encher(r.pb, pk / 1000 * 8);  // exagero visual mínimo para a barra aparecer
+      definirTexto(r.pc, `${pk} / 1.000 provas`);
+      const tf = tm + 1.0, kf = K(t, tf, tf + 1.2, E.inout);
+      r.mon.forEach((c, i) => c.setAttribute("opacity", kf >= ((i * 37) % 1000) / 1000 ? 1 : .45));
+      definirTexto(r.mc, kf >= 1 ? "1.000 ✓" : numeroBR(1000 * kf));
+    } },
+
+  { id: "c08", dur: 5.5,   // resumo + CTA + aviso de voz sintetizada
+    montar(g) {
+      const r = {};
+      r.cpu = grupo(g, "anim");
+      el("rect", { x: 90, y: 400, width: 900, height: 200, rx: 36, fill: "rgba(255,138,61,.14)", stroke: "var(--cpu)", "stroke-width": 4 }, r.cpu);
+      texto(r.cpu, "{cpu|CPU} = um gênio", { y: 530, size: 84 });
+      r.gpu = grupo(g, "anim");
+      el("rect", { x: 90, y: 640, width: 900, height: 200, rx: 36, fill: "rgba(46,230,214,.12)", stroke: "var(--gpu)", "stroke-width": 4 }, r.gpu);
+      texto(r.gpu, "{gpu|GPU} = um exército", { y: 770, size: 84 });
+      r.cta = grupo(g, "anim");
+      el("rect", { x: 140, y: 920, width: 800, height: 150, rx: 75, fill: "var(--destaque)" }, r.cta);
+      texto(r.cta, "Segue pra mais", { y: 985, size: 50, fill: "#141414" });
+      texto(r.cta, "computação sem mistério", { y: 1045, size: 50, fill: "#141414" });
+      r.aviso = texto(g, "Narração: voz do professor sintetizada por IA", { y: 1165, size: 40, cls: "b6", fill: "var(--suave)" });
+      return r;
+    },
+    quadro(r, t, d, M) {
+      surge(r.cpu, K(t, 0, .35, E.back), { dx: -200, dy: 0 });
+      const tg = M("gpu", 1.5);
+      surge(r.gpu, K(t, tg - .3, tg + .1, E.back), { dx: 200, dy: 0 });
+      const ts = M("segue", 3.0);
+      surge(r.cta, K(t, ts - .25, ts + .15, E.back), { dy: 0, esc: .6 });
+      r.cta.style.transform += ` scale(${1 + 0.03 * Math.sin(Math.max(0, t - ts) * 6)})`;
+      surge(r.aviso, K(t, ts, ts + .4));
+    } },
+];
+
+// Capa (quadro de capa do Reels): o recorte do perfil mostra o centro 1080x1350 (y 285–1635)
+function CAPA() {
+  const g = grupo(svg);
+  el("ellipse", { cx: 540, cy: 1180, rx: 380, ry: 170, fill: "var(--gpu)", opacity: .18, filter: "url(#fBrilho)" }, g);
+  imagem(g, "../img/placa_de_video.png", 260, 880, 560, 500);
+  texto(g, "Por que a {destaque|IA}\ntreina na {gpu|GPU}\ne não na {cpu|CPU}?", { y: 520, size: 112, lh: 1.12 });
+}
+
+/* ======================= INICIALIZAÇÃO (motor) ======================= */
+FUNDO && FUNDO.montar();
+const zonas = desenharZonas();
+if (Q.has("capa")) {
+  CENAS.length = 0;
+  CAPA();
+  svg.appendChild(zonas);
+} else {
+  CENAS.forEach(c => { c._g = grupo(svg); c._r = c.montar(c._g); });
+  svg.appendChild(zonas);
+}
+TL = Q.has("capa") ? { total: 1, cenas: [] } : montarLinha();
+CENAS.forEach((c, i) => {
+  c._g.style.transformBox = "view-box"; c._g.style.transformOrigin = `${W / 2}px ${H / 2}px`;
+  c._M = marcador(TL.cenas[i]);
+  c._tl = criarLinha(c, limites(i).d, c._M);
+});
+zonas.style.display = Q.get("zonas") === "1" ? "" : "none";
+window.__info = { total: TL.total, fps: FPS, largura: W, altura: H, cenas: TL.cenas.map(c => ({ id: c.id, ini: c.ini, fim: c.fim })) };
+window.__render = t => { if (CENAS.length) render(t); };
+window.__pronto = Promise.all([document.fonts.ready, ...carregando]).then(() => true);
+
+if (Q.get("render") === "1" || Q.has("capa")) {
+  document.body.classList.add("render");
+  document.getElementById("moldura").style.padding = "0";
+  window.__render(parseFloat(Q.get("t") || "0"));
+} else {
+  // ---------- prévia no navegador (com o áudio, se já existir) ----------
+  document.body.classList.add("previa");
+  const caixa = document.getElementById("caixa"), palco = document.getElementById("palco");
+  const voz = document.getElementById("voz"), barraEl = document.getElementById("barra");
+  const rel = document.getElementById("relogio"), play = document.getElementById("play");
+  let temSom = false, tocando = false, t0 = 0, base = 0, tAtual = parseFloat(Q.get("t") || "0");
+  voz.src = AUDIO;
+  voz.addEventListener("canplay", () => { temSom = true; });
+  function ajustar() {
+    const s = Math.min((innerHeight - 70) / H, (innerWidth - 16) / W);
+    palco.style.transform = `scale(${s})`;
+    caixa.style.width = W * s + "px"; caixa.style.height = H * s + "px";
+  }
+  addEventListener("resize", ajustar); ajustar();
+  function mostrar(t) {
+    tAtual = clamp(t, 0, TL.total);
+    window.__render(tAtual);
+    barraEl.value = Math.round(tAtual / TL.total * 1000);
+    rel.textContent = tAtual.toFixed(1).replace(".", ",") + " s / " + TL.total.toFixed(1).replace(".", ",") + " s";
+  }
+  function laco() {
+    if (!tocando) return;
+    const t = temSom ? voz.currentTime : base + (performance.now() - t0) / 1000;
+    mostrar(t);
+    if (t >= TL.total) { tocando = false; play.textContent = "▶ Tocar"; voz.pause(); return; }
+    requestAnimationFrame(laco);
+  }
+  play.onclick = () => {
+    tocando = !tocando;
+    play.textContent = tocando ? "❚❚ Pausar" : "▶ Tocar";
+    if (tocando) {
+      if (tAtual >= TL.total - .05) tAtual = 0;
+      base = tAtual; t0 = performance.now();
+      if (temSom) { voz.currentTime = tAtual; voz.play().catch(() => { temSom = false; }); }
+      requestAnimationFrame(laco);
+    } else voz.pause();
+  };
+  barraEl.oninput = () => { const t = barraEl.value / 1000 * TL.total; if (temSom) voz.currentTime = t; base = t; t0 = performance.now(); mostrar(t); };
+  document.getElementById("zonas").checked = Q.get("zonas") === "1";
+  document.getElementById("zonas").onchange = e => { zonas.style.display = e.target.checked ? "" : "none"; };
+  addEventListener("keydown", e => { if (e.code === "Space") { e.preventDefault(); play.onclick(); } });
+  window.__pronto.then(() => mostrar(tAtual));
+}
+</script>
+</body>
+</html>

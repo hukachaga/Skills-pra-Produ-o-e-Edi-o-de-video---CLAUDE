@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>Cartão de tópico (Reels gravado)</title>
+<!--
+  Cartão "tópico numerado" que fica no topo do Reels gravado enquanto o professor fala daquele item.
+  Usado por tools/topicos.py: ?dados=<JSON url-encoded> -> PNG 1080x400 com fundo transparente.
+  Campos: numero, titulo, sub (opcional), selo (opcional), total (opcional), cor (opcional, hex do número/selo).
+-->
+<style>
+  :root { --destaque: #FFD400; --texto: #F4F6FB; --suave: #C9D1E6; }
+  html, body { margin: 0; background: transparent; }
+  body { width: 1080px; height: 400px; position: relative; font-family: "Segoe UI", Arial, sans-serif; }
+  #cartao {
+    position: absolute; left: 56px; top: 20px; max-width: 968px;
+    display: flex; align-items: center; gap: 30px;
+    padding: 26px 40px 28px 30px; border-radius: 34px;
+    background: rgba(8, 12, 24, .74);
+    box-shadow: 0 14px 40px rgba(0, 0, 0, .35), inset 0 0 0 2px rgba(255, 255, 255, .08);
+  }
+  #num {
+    font-weight: 900; font-size: 168px; line-height: .8; color: var(--destaque);
+    font-variant-numeric: tabular-nums; letter-spacing: -6px; min-width: 96px; text-align: center;
+    padding-bottom: 6px;
+  }
+  #bloco { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+  #titulo { font-weight: 900; font-size: 84px; line-height: 1.0; color: var(--texto); text-transform: uppercase; white-space: nowrap; letter-spacing: .5px; }
+  #sub { font-weight: 600; font-size: 46px; line-height: 1.12; color: var(--suave); }
+  #linha { display: flex; gap: 16px; align-items: center; margin-top: 6px; }
+  .selo { font-weight: 800; font-size: 30px; letter-spacing: 1.5px; text-transform: uppercase; padding: 7px 18px;
+          border-radius: 999px; border: 2px solid currentColor; color: var(--destaque); }
+  .total { font-weight: 700; font-size: 30px; letter-spacing: 1.5px; color: var(--suave); text-transform: uppercase; }
+</style>
+</head>
+<body>
+<div id="cartao">
+  <div id="num"></div>
+  <div id="bloco">
+    <div id="titulo"></div>
+    <div id="sub"></div>
+    <div id="linha"></div>
+  </div>
+</div>
+<script>
+const D = JSON.parse(new URLSearchParams(location.search).get("dados") || "{}");
+if (D.cor) document.documentElement.style.setProperty("--destaque", D.cor.startsWith("#") ? D.cor : "#" + D.cor);
+document.getElementById("num").textContent = D.numero ?? "1";
+const tit = document.getElementById("titulo"); tit.textContent = D.titulo || "Tópico";
+const sub = document.getElementById("sub"); if (D.sub) sub.textContent = D.sub; else sub.remove();
+const linha = document.getElementById("linha");
+if (D.selo) { const s = document.createElement("span"); s.className = "selo"; s.textContent = D.selo; linha.appendChild(s); }
+if (D.total) { const s = document.createElement("span"); s.className = "total"; s.textContent = `${D.numero} de ${D.total}`; linha.appendChild(s); }
+if (!linha.children.length) linha.remove();
+// Título longo: reduz a fonte até caber (mínimo 56 px); subtítulo quebra em até 2 linhas.
+const max = 968 - 30 - 40 - 96 - 30;
+let fs = 84;
+while (tit.scrollWidth > max && fs > 56) { fs -= 2; tit.style.fontSize = fs + "px"; }
+window.__ok = { cabe: tit.scrollWidth <= max, fonte: fs, altura: document.getElementById("cartao").getBoundingClientRect().bottom };
+</script>
+</body>
+</html>

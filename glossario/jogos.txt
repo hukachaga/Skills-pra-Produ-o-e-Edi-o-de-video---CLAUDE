@@ -1,0 +1,57 @@
+# Jogos e tecnologia de jogos
+game design
+gameplay
+game engine
+Unity
+Unreal Engine
+Godot
+GameMaker
+indie
+AAA
+FPS
+RPG
+MMORPG
+roguelike
+metroidvania
+speedrun
+NPC
+hitbox
+frame rate
+FPS
+ray tracing
+DLSS
+shader
+GPU
+console
+PlayStation
+Xbox
+Nintendo Switch
+Steam
+Steam Deck
+Game Pass
+e-sports
+streamer
+Twitch
+patch
+DLC
+mod
+pixel art
+sprite
+PS3
+PS4
+PlayStation
+Cell
+Cell Broadband Engine
+PowerPC
+SPU
+SPUs
+AMD Jaguar
+Jaguar
+ARM
+ARM64
+Android
+tradução binária
+Snapdragon
+RPCS3
+emular
+emulação

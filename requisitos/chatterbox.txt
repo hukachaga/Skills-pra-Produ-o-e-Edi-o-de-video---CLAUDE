@@ -1,0 +1,2 @@
+# Chatterbox (motor de voz antigo, opcional) — Python 3.12
+chatterbox-tts==0.1.7

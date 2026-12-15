@@ -1,0 +1,463 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Painéis animados da aula</title>
+<!--
+  MOTOR DE PAINÉIS (animações que entram ao lado do rosto do professor nos momentos-chave da aula)
+  - Todo o quadro é função do tempo ABSOLUTO do vídeo editado:  window.__render(t)  (determinístico).
+  - A ARTE é desenhada uma vez num palco lógico de 1080x900; o motor encaixa esse palco no painel de cada formato:
+      ?formato=h  painel 1152x1080 (lado direito da aula 16:9)   -> arte em escala 1,0
+      ?formato=v  painel 1080x1160 (parte de cima do vertical)  -> arte em escala ~0,92, abaixo da zona do Instagram
+  - ?render=1  palco 1:1 sem controles (usado por tools/compor_animacao.py)     ?t=83.4  mostra o instante 83,4 s
+  - TEMPOS é preenchido por "compor_animacao.py sincronizar" (momentos.json + palavras faladas pelo professor).
+  - Cada momento: {id, titulo, dur, montar(g) -> refs, quadro?(r, t, d, M), linha?(tl, r, d, M)}.
+    linha(): timeline do GSAP (gsap-estudio.min.js ao lado do index.html; os scripts copiam sozinhos).
+  - Biblioteca de efeitos: contar, digitar, frase/revelar/revelarFala, tracar, marcaTexto/marcar, enfase,
+    respirar, camera, codigo/focar (ver o bloco "Biblioteca de efeitos" no MOTOR).
+  O que muda de uma aula para outra: as cores (:root), TAG e MOMENTOS. O resto é o motor.
+-->
+<style>
+:root{
+  --fundo:#0B1020; --fundo2:#16204A; --texto:#F4F6FB; --suave:#A3AECB;
+  --c1:#2EE6D6; --c2:#FF8A3D; --c3:#B58CFF; --destaque:#FFD400; --ruim:#FF5A6E; --bom:#4ADE80;
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:#05070D;color:var(--texto);font-family:"Segoe UI",Arial,sans-serif}
+#palco{position:relative;overflow:hidden;background:var(--fundo);transform-origin:0 0}
+#palco svg{position:absolute}
+#arte{fill:var(--texto)}
+svg text{font-family:"Segoe UI","Segoe UI Black",Arial,sans-serif}
+.b9{font-weight:900} .b7{font-weight:700} .b6{font-weight:600}
+.anim{transform-box:fill-box;transform-origin:center}
+body.previa{display:flex;flex-direction:column;align-items:center;height:100vh;overflow:hidden}
+#moldura{flex:1;min-height:0;width:100%;display:flex;justify-content:center;align-items:flex-start;padding-top:8px}
+#caixa{position:relative;overflow:hidden;box-shadow:0 0 0 1px #2a3350,0 10px 40px rgba(0,0,0,.6);border-radius:12px}
+#ctrl{display:flex;flex-wrap:wrap;gap:8px 10px;align-items:center;padding:10px 16px;width:min(900px,100%);font-size:14px;color:var(--suave)}
+#ctrl button,#ctrl select{font:inherit;font-weight:700;border:0;border-radius:8px;padding:8px 12px;cursor:pointer}
+#ctrl button{background:var(--c1);color:#05070D;min-width:84px}
+#ctrl input[type=range]{flex:1;min-width:160px}
+body.render #ctrl{display:none}
+body.render #caixa{border-radius:0;box-shadow:none}   /* cantos do vídeo limpos e determinísticos */
+</style>
+</head>
+<body>
+<div id="moldura"><div id="caixa"><div id="palco">
+  <svg id="fundo" xmlns="http://www.w3.org/2000/svg"></svg>
+  <svg id="arte" viewBox="0 0 1080 900" xmlns="http://www.w3.org/2000/svg"></svg>
+</div></div></div>
+<div id="ctrl">
+  <select id="lista"></select>
+  <button id="play">▶ Tocar</button>
+  <input id="barra" type="range" min="0" max="1000" value="0">
+  <span id="relogio">0,0 s</span>
+  <select id="fmt"><option value="h">horizontal</option><option value="v">vertical</option></select>
+</div>
+<audio id="voz" preload="auto"></audio>
+<script src="gsap-estudio.min.js"></script>
+<script>
+/* ======================= MOTOR (não mexer entre uma aula e outra) ======================= */
+const Q = new URLSearchParams(location.search);
+const FORMATO = Q.get("formato") === "v" ? "v" : "h";
+// Painel de cada formato e onde a arte 1080x900 é encaixada (x, y, largura, altura)
+const PAINEIS = {
+  h: { w: 1152, h: 1080, area: [36, 90, 1080, 900] },
+  v: { w: 1080, h: 1160, area: [42, 270, 996, 830] },   // y < 270: interface do Instagram; y > 1100: legenda
+};
+const P = PAINEIS[FORMATO];
+const AW = 1080, AH = 900;                 // palco lógico da arte
+const TEMPOS = /*TEMPOS*/null/*FIM-TEMPOS*/;
+const TRANSICAO = 0.4;                     // o painel aparece este tanto antes do início e some depois do fim
+const NS = "http://www.w3.org/2000/svg";
+const palco = document.getElementById("palco");
+const svgF = document.getElementById("fundo");
+const svg = document.getElementById("arte");
+const carregando = [];
+palco.style.width = P.w + "px"; palco.style.height = P.h + "px";
+attrs(svgF, { width: P.w, height: P.h, viewBox: `0 0 ${P.w} ${P.h}` });
+svgF.style.left = "0px"; svgF.style.top = "0px";
+attrs(svg, { width: P.area[2], height: P.area[3] });
+svg.style.left = P.area[0] + "px"; svg.style.top = P.area[1] + "px";
+
+function attrs(e, at) { for (const k in at) e.setAttribute(k, at[k]); }
+function el(tag, at = {}, pai = svg) {
+  const e = document.createElementNS(NS, tag);
+  for (const k in at) e.setAttribute(k, at[k]);
+  pai.appendChild(e);
+  return e;
+}
+function grupo(pai = svg, cls = "") { return el("g", cls ? { class: cls } : {}, pai); }
+/** Texto com várias linhas ("\n"). at: x, y, size, anchor, lh, cls, fill, ls */
+function texto(pai, s, at = {}) {
+  const t = el("text", {
+    x: at.x ?? AW / 2, y: at.y ?? 0, "font-size": at.size ?? 56, "text-anchor": at.anchor ?? "middle",
+    class: at.cls ?? "b9", ...(at.fill ? { fill: at.fill } : {}), ...(at.ls ? { "letter-spacing": at.ls } : {}),
+  }, pai);
+  definirTexto(t, s, at.lh ?? 1.15);
+  return t;
+}
+/** Troca o conteúdo; aceita trechos coloridos: "o {c1|barramento} liga" -> tspan com fill var(--c1) */
+function definirTexto(t, s, lh = 1.15) {
+  if (t._s === s) return;
+  t._s = s;
+  while (t.firstChild) t.removeChild(t.firstChild);
+  const x = t.getAttribute("x");
+  String(s).split("\n").forEach((linha, i) => {
+    const ln = el("tspan", { x, dy: i ? lh + "em" : 0 }, t);
+    linha.split(/(\{[a-z0-9]+\|[^}]*\})/).forEach(p => {
+      const m = p.match(/^\{([a-z0-9]+)\|([^}]*)\}$/);
+      if (m) el("tspan", { fill: `var(--${m[1]})` }, ln).textContent = m[2];
+      else if (p) ln.appendChild(document.createTextNode(p));
+    });
+  });
+}
+function imagem(pai, src, x, y, w, h) {
+  carregando.push(new Promise(ok => { const i = new Image(); i.onload = i.onerror = ok; i.src = src; }));
+  return el("image", { href: src, x, y, width: w, height: h, preserveAspectRatio: "xMidYMid meet" }, pai);
+}
+const clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v));
+const lerp = (a, b, k) => a + (b - a) * k;
+const E = {
+  lin: k => k,
+  out: k => 1 - Math.pow(1 - k, 3),
+  inout: k => (k < .5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2),
+  back: k => { const c1 = 1.70158, c3 = c1 + 1; return 1 + c3 * Math.pow(k - 1, 3) + c1 * Math.pow(k - 1, 2); },
+};
+/** Progresso 0→1 entre os instantes a e b (com suavização). */
+function K(t, a, b, e = E.out) { if (b <= a) return t >= a ? 1 : 0; return e(clamp((t - a) / (b - a))); }
+/** Entrada padrão: k=0 invisível/deslocado, k=1 no lugar. */
+function surge(e, k, { dy = 40, dx = 0, esc = 0.9 } = {}) {
+  e.style.opacity = clamp(k);
+  e.style.transform = `translate(${(1 - k) * dx}px,${(1 - k) * dy}px) scale(${lerp(esc, 1, k)})`;
+}
+function estilo(e, props) { for (const k in props) e.style[k] = props[k]; }
+function numeroBR(n) { return Math.round(n).toString().replace(/\B(?=(\d{3})+(?!\d))/g, "."); }
+function norm(s) { return s.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[^a-z0-9]/g, ""); }
+
+/* Peças reutilizáveis */
+/** Caixa com rótulo (bloco de diagrama). Devolve o grupo; .ret = retângulo. */
+function caixa(pai, x, y, w, h, cor, rotulo, at = {}) {
+  const g = grupo(pai, "anim");
+  g.ret = el("rect", { x, y, width: w, height: h, rx: at.rx ?? 22, fill: at.fill ?? "rgba(255,255,255,.06)", stroke: cor, "stroke-width": at.borda ?? 4 }, g);
+  if (rotulo) g.txt = texto(g, rotulo, { x: x + w / 2, y: y + h / 2 + (at.size ?? 44) * 0.36, size: at.size ?? 44, cls: at.cls ?? "b7" });
+  return g;
+}
+/** Seta de (x1,y1) a (x2,y2). desenhar(s, k) revela a seta de 0 a 1. */
+function seta(pai, x1, y1, x2, y2, cor = "var(--suave)", larg = 6) {
+  const g = grupo(pai);
+  const ln = el("line", { x1, y1, x2, y2, stroke: cor, "stroke-width": larg, "stroke-linecap": "round" }, g);
+  const ang = Math.atan2(y2 - y1, x2 - x1), c = 20 + larg;
+  const ponta = el("path", { d: `M0 0 L${-c} ${-c * .55} L${-c} ${c * .55} Z`, fill: cor }, g);
+  return { g, ln, ponta, x1, y1, x2, y2, ang };
+}
+function desenhar(s, k) {
+  k = clamp(k);
+  const x = lerp(s.x1, s.x2, k), y = lerp(s.y1, s.y2, k);
+  attrs(s.ln, { x2: x, y2: y });
+  s.ponta.setAttribute("transform", `translate(${x} ${y}) rotate(${s.ang * 180 / Math.PI})`);
+  s.g.style.opacity = k > 0 ? 1 : 0;
+}
+/** Bolinha que percorre um caminho de pontos (dado, sinal, instrução). */
+function pulso(pai, cor = "var(--destaque)", r = 14) { return el("circle", { r, cx: -99, cy: -99, fill: cor }, pai); }
+function mover(c, pts, k) {
+  if (k <= 0 || k >= 1) { c.style.opacity = 0; return; }
+  const n = pts.length - 1, f = k * n, i = Math.min(n - 1, Math.floor(f)), r = f - i;
+  attrs(c, { cx: lerp(pts[i][0], pts[i + 1][0], r), cy: lerp(pts[i][1], pts[i + 1][1], r) });
+  c.style.opacity = 1;
+}
+function barra(pai, x, y, w, h, cor, rotulo) {
+  const g = grupo(pai);
+  el("rect", { x, y, width: w, height: h, rx: h / 2, fill: "rgba(255,255,255,.1)" }, g);
+  const f = el("rect", { x, y, width: 0, height: h, rx: h / 2, fill: cor }, g);
+  const r = rotulo ? texto(g, rotulo, { x, y: y - 16, size: 40, anchor: "start", cls: "b7" }) : null;
+  return { g, f, r, w, h, x, y };
+}
+function encher(b, k) { b.f.setAttribute("width", Math.max(b.h * (k > 0 ? 1 : 0), b.w * clamp(k))); }
+
+/* ---------- Biblioteca de efeitos (determinísticos: chame dentro de quadro(r, t, d, M)) ---------- */
+// Curvas extras. Entrada padrão: E.out5 (rápida e macia). Ênfase 0→1→0: E.sino. Evite E.back em tudo.
+Object.assign(E, {
+  out5: k => 1 - Math.pow(1 - k, 5),
+  inout5: k => (k < .5 ? 16 * Math.pow(k, 5) : 1 - Math.pow(-2 * k + 2, 5) / 2),
+  elastico: k => (k <= 0 || k >= 1 ? clamp(k) : Math.pow(2, -10 * k) * Math.sin((k * 10 - .75) * (2 * Math.PI) / 3) + 1),
+  sino: k => Math.sin(Math.PI * clamp(k)),
+});
+/** Contador: escreve o valor entre `de` e `ate` conforme k (padrão: inteiro com ponto de milhar). */
+function contar(t, de, ate, k, fmt = numeroBR) { definirTexto(t, fmt(lerp(de, ate, clamp(k)))); }
+/** Máquina de escrever (texto simples, sem {cor|…}): mostra os primeiros caracteres conforme k. */
+function digitar(t, s, k, cursor = "▌") {
+  const n = Math.round(s.length * clamp(k));
+  definirTexto(t, s.slice(0, n) + (k > 0 && k < 1 ? cursor : ""));
+}
+/** Tipografia cinética: texto com uma unidade por palavra ({cor|trecho} conta como uma). Ex.:
+ *  r.f = frase(g, "o {destaque|clock} dita o ritmo", {y: 600, size: 80});   revelar(r.f, K(t, a, b, E.lin));  */
+function frase(pai, s, at = {}) {
+  const t = texto(pai, s, at);
+  t._pal = [];
+  t.querySelectorAll(":scope > tspan").forEach(ln => {
+    [...ln.childNodes].forEach(n => {
+      if (n.nodeType === 3) {
+        n.textContent.split(/(\s+)/).forEach(p => {
+          if (!p) return;
+          if (/^\s+$/.test(p)) { ln.insertBefore(document.createTextNode(p), n); return; }
+          const w = document.createElementNS(NS, "tspan"); w.textContent = p; ln.insertBefore(w, n); t._pal.push(w);
+        });
+        ln.removeChild(n);
+      } else t._pal.push(n);
+    });
+  });
+  t._s = null;   // definirTexto() depois disso refaz o texto e perde as palavras
+  return t;
+}
+/** Revela as palavras de frase() em sequência (k 0→1). apagado = opacidade das que ainda não entraram;
+ *  destaque = cor da palavra que acabou de entrar (ex.: "var(--destaque)"), opcional. */
+function revelar(f, k, { apagado = 0, destaque = null } = {}) {
+  const n = f._pal.length, x = clamp(k) * n;
+  f._pal.forEach((p, i) => {
+    p.setAttribute("fill-opacity", lerp(apagado, 1, clamp(x - i)));
+    if (destaque && !p._cor) p._cor = p.getAttribute("fill") || "";
+    if (destaque) { const atual = x > i && x < i + 1.6 && k < 1; atual ? p.setAttribute("fill", destaque) : (p._cor ? p.setAttribute("fill", p._cor) : p.removeAttribute("fill")); }
+  });
+}
+/** Revela as palavras de frase() quando o narrador/professor as diz: a i-ésima entra em M(chaves[i]). */
+function revelarFala(f, t, M, chaves, { antes = .12, dur = .25, apagado = 0 } = {}) {
+  let a = 0;
+  f._pal.forEach((p, i) => {
+    a = chaves[i] ? M(chaves[i], a + .3) - antes : a + .18;   // sem chave: entra logo depois da anterior
+    p.setAttribute("fill-opacity", lerp(apagado, 1, K(t, a, a + dur)));
+  });
+}
+/** Traço "à mão": revela o contorno de path/line/rect/circle/polyline de 0 a 1. */
+function tracar(e, k) {
+  if (e._L == null) e._L = e.getTotalLength ? e.getTotalLength() : 1000;
+  e.setAttribute("stroke-dasharray", `${e._L} ${e._L}`);
+  e.setAttribute("stroke-dashoffset", e._L * (1 - clamp(k)));
+  e.style.opacity = k > 0 ? 1 : 0;
+}
+/** Marca-texto atrás de um trecho (crie ANTES do texto para ficar atrás). marcar(m, k) cresce da esquerda. */
+function marcaTexto(pai, x, y, w, h, cor = "var(--destaque)", opac = .32) {
+  const m = el("rect", { x, y, width: 0, height: h, rx: h * .18, fill: cor, opacity: opac }, pai);
+  m._w = w; return m;
+}
+function marcar(m, k) { m.setAttribute("width", m._w * clamp(k)); }
+/** Ênfase: pulso de escala 1 → 1+amp → 1 em [a, a+dur]. Usa a propriedade CSS `scale`,
+ *  então soma com o transform de surge() (o elemento precisa de class "anim" para escalar no centro). */
+function enfase(e, t, a, dur = .5, amp = .08) { e.style.scale = String(1 + amp * E.sino(K(t, a, a + dur, E.lin))); }
+/** Movimento contínuo sutil (flutuar) para a cena não "congelar". Usa a propriedade CSS `translate`. */
+function respirar(e, t, amp = 6, periodo = 3.2, fase = 0) {
+  e.style.translate = `0px ${(amp * Math.sin((t / periodo + fase) * 2 * Math.PI)).toFixed(2)}px`;
+}
+/** Câmera: aproxima/afasta um grupo de conteúdo (k 0→1) de {s, x, y} a {s, x, y}; origem no centro do grupo. */
+function camera(g, k, de = { s: 1, x: 0, y: 0 }, ate = { s: 1.08, x: 0, y: 0 }) {
+  k = clamp(k);
+  g.style.transformBox = "fill-box"; g.style.transformOrigin = "center";
+  g.style.transform = `translate(${lerp(de.x ?? 0, ate.x ?? 0, k)}px,${lerp(de.y ?? 0, ate.y ?? 0, k)}px) scale(${lerp(de.s ?? 1, ate.s ?? 1, k)})`;
+}
+/** Bloco de código monoespaçado. focar(c, i, k) destaca a linha i (faixa + as outras apagam). */
+function codigo(pai, linhas, x, y, at = {}) {
+  const size = at.size ?? 40, lh = size * 1.5, w = at.w ?? 940, g = grupo(pai, "anim");
+  g.fundo = el("rect", { x: x - 32, y: y - size * 1.25, width: w, height: lh * linhas.length + size * .8, rx: 22,
+    fill: "rgba(0,0,0,.38)", stroke: "rgba(255,255,255,.12)", "stroke-width": 2 }, g);
+  g.faixa = el("rect", { x: x - 32, y: 0, width: w, height: lh, fill: at.cor ?? "var(--destaque)", opacity: 0 }, g);
+  g.ln = linhas.map((s, i) => {
+    const t = texto(g, s, { x, y: y + i * lh, size, anchor: "start", cls: "b6", fill: at.fill });
+    t.style.fontFamily = '"Cascadia Code","Cascadia Mono",Consolas,monospace'; t.style.whiteSpace = "pre";
+    return t;
+  });
+  g._y = y; g._lh = lh; g._size = size;
+  return g;
+}
+function focar(c, i, k) {
+  k = clamp(k);
+  c.faixa.setAttribute("y", c._y + i * c._lh - c._size * 1.08);
+  c.faixa.setAttribute("opacity", .16 * k);
+  c.ln.forEach((t, j) => t.setAttribute("fill-opacity", j === i ? 1 : lerp(1, .38, k)));
+}
+
+/* ---------- GSAP (opcional, arquivo gsap-estudio.min.js ao lado do index.html) ----------
+ * Uma cena/momento pode ter linha(tl, r, d, M) além de (ou no lugar de) quadro(): monte a timeline com
+ * posições ABSOLUTAS em segundos locais, ex.:
+ *   linha(tl, r, d, M) { tl.from(r.cpu, { opacity: 0, y: 60, duration: .5, ease: "expo.out" }, M("cpu", 1) - .15)
+ *                          .to(r.seta, { drawSVG: "100%", duration: .6 }, M("memor", 2)); }
+ * O motor cria a timeline PAUSADA uma vez e a cada quadro faz tl.seek(t local): continua determinístico.
+ * Plugins: DrawSVGPlugin (drawSVG), MotionPathPlugin (motionPath), CustomEase. Nada de repeat: -1 nem yoyo
+ * infinito (use repeat: N finito). Não anime com GSAP a mesma propriedade que quadro() mexe no mesmo elemento
+ * (surge/enfase/respirar usam style.transform/scale/translate/opacity).                                        */
+const G = window.gsap || null;
+if (G) {
+  G.config({ force3D: false, nullTargetWarn: false });
+  [window.DrawSVGPlugin, window.MotionPathPlugin, window.CustomEase].forEach(p => p && G.registerPlugin(p));
+}
+function criarLinha(c, d, M) {
+  if (!c.linha) return null;
+  if (!G) throw new Error(`"${c.id}" usa linha(), mas o GSAP não carregou (gsap-estudio.min.js ao lado do index.html).`);
+  const tl = G.timeline({ paused: true, defaults: { ease: "power3.out", duration: .45 } });
+  c.linha(tl, c._r, d, M);
+  if (tl.duration() > d + 5) console.warn(`"${c.id}": a timeline do GSAP dura ${tl.duration().toFixed(1)} s (> cena).`);
+  return tl;
+}
+
+/* Linha do tempo: TEMPOS (momentos.json + palavras) ou durações padrão (só para desenhar antes de sincronizar) */
+let TL;
+function montarLinha() {
+  if (TEMPOS) return TEMPOS;
+  let t = 1;
+  const momentos = MOMENTOS.map(m => { const o = { id: m.id, titulo: m.titulo || m.id, ini: t, fim: t + (m.dur || 15), palavras: [] }; t += (m.dur || 15) + 2; return o; });
+  return { total: t, fps: 30, video: null, momentos };
+}
+/** Instante (local, em s) da n-ésima palavra dita pelo professor que começa com `p`; senão `padrao`. */
+function marcador(tm) {
+  return (p, padrao, n = 1) => {
+    const alvo = norm(p);
+    for (const w of tm.palavras || []) if (norm(w.w).startsWith(alvo) && --n === 0) return w.i;
+    return padrao;
+  };
+}
+/** Cabeçalho do painel: etiqueta da disciplina + título do momento (visível desde o 1º quadro). */
+function cabecalho(g, titulo) {
+  const r = {};
+  r.tag = grupo(g);
+  const larg = Math.max(260, TAG.length * 17 + 60);
+  el("rect", { x: AW / 2 - larg / 2, y: 0, width: larg, height: 52, rx: 26, fill: "rgba(255,255,255,.08)", stroke: "rgba(255,255,255,.18)", "stroke-width": 2 }, r.tag);
+  texto(r.tag, TAG, { y: 36, size: 26, cls: "b7", fill: "#D5DCEF", ls: 3 });
+  r.titulo = texto(g, titulo, { y: 128, size: 58 });
+  return r;
+}
+
+let ATIVO = null;
+function render(t) {
+  t = clamp(t, 0, TL.total);
+  FUNDO.quadro(t);
+  ATIVO = null;
+  MOMENTOS.forEach((m, i) => {
+    const tm = TL.momentos.find(x => x.id === m.id);
+    const vis = !!tm && t >= tm.ini - TRANSICAO - 1e-6 && t < tm.fim + TRANSICAO;
+    m._g.style.display = vis ? "" : "none";
+    if (!vis) return;
+    ATIVO = m;
+    const lt = Math.max(0, t - tm.ini), d = tm.fim - tm.ini;
+    if (m._tl) m._tl.seek(lt);
+    if (m.quadro) m.quadro(m._r, lt, d, m._M || marcador(tm), t);
+  });
+}
+
+/* ======================= CONTEÚDO DESTA AULA ======================= */
+const TAG = "ARQUITETURA DE COMPUTADORES";
+
+const FUNDO = {
+  montar() {
+    const defs = el("defs", {}, svgF);
+    defs.innerHTML = `
+      <radialGradient id="gFundo" cx="50%" cy="40%" r="80%"><stop offset="0" stop-color="#1B2758"/><stop offset="1" stop-color="#0B1020"/></radialGradient>
+      <pattern id="pGrade" width="60" height="60" patternUnits="userSpaceOnUse"><path d="M60 0H0V60" fill="none" stroke="#ffffff" stroke-opacity=".05" stroke-width="2"/></pattern>`;
+    el("rect", { width: P.w, height: P.h, fill: "url(#gFundo)" }, svgF);
+    this.grade = el("rect", { width: P.w, height: P.h + 60, fill: "url(#pGrade)" }, svgF);
+  },
+  quadro(t) { this.grade.setAttribute("y", -((t * 10) % 60)); },
+};
+
+// Cada momento: { id (igual ao momentos.json), titulo, dur (só antes de sincronizar), montar(g) -> refs, quadro(r, t, d, M) }
+// t = tempo local (0 no início do momento), d = duração, M("palavra", padrão) = quando o professor diz a palavra.
+const MOMENTOS = [
+  { id: "m01", titulo: "Exemplo: o modelo de von Neumann", dur: 16,
+    montar(g) {
+      const r = cabecalho(g, this.titulo);
+      r.cpu = caixa(g, 90, 250, 420, 300, "var(--c1)", "CPU", { size: 64, cls: "b9" });
+      r.mem = caixa(g, 640, 250, 350, 300, "var(--c2)", "Memória", { size: 52 });
+      r.es = caixa(g, 340, 660, 400, 140, "var(--c3)", "Entrada / Saída", { size: 44 });
+      r.bus = seta(g, 515, 400, 630, 400, "var(--destaque)", 8);
+      r.dado = pulso(g);
+      r.nota = texto(g, "dados e instruções na {destaque|mesma memória}", { y: 618, size: 40, cls: "b7" });
+      return r;
+    },
+    quadro(r, t, d, M) {
+      surge(r.cpu, K(t, M("cpu", .3) - .2, M("cpu", .3) + .2, E.back), { dy: 0, esc: .7 });
+      surge(r.mem, K(t, M("memor", 1.2) - .2, M("memor", 1.2) + .2, E.back), { dy: 0, esc: .7 });
+      desenhar(r.bus, K(t, M("memor", 1.2) + .2, M("memor", 1.2) + .7));
+      surge(r.es, K(t, M("entrada", 3) - .2, M("entrada", 3) + .2, E.back), { dy: 0, esc: .7 });
+      const tn = M("mesma", 5);
+      surge(r.nota, K(t, tn - .2, tn + .3));
+      mover(r.dado, [[640, 400], [515, 400]], ((t - tn) % 1.4) / 1.4 * (t > tn ? 1 : 0));
+    } },
+];
+
+/* ======================= INICIALIZAÇÃO (motor) ======================= */
+FUNDO.montar();
+MOMENTOS.forEach(m => { m._g = grupo(svg); m._r = m.montar(m._g); m._g.style.display = "none"; });
+TL = montarLinha();
+MOMENTOS.forEach(m => {
+  const tm = TL.momentos.find(x => x.id === m.id);
+  if (!tm) return;
+  m._M = marcador(tm);
+  m._tl = criarLinha(m, tm.fim - tm.ini, m._M);
+});
+const ids = new Set(MOMENTOS.map(m => m.id));
+window.__info = {
+  total: TL.total, fps: TL.fps || 30, formato: FORMATO, largura: P.w, altura: P.h, transicao: TRANSICAO,
+  momentos: TL.momentos.map(m => ({ id: m.id, ini: m.ini, fim: m.fim, titulo: m.titulo })),
+  sem_animacao: TL.momentos.filter(m => !ids.has(m.id)).map(m => m.id),
+};
+window.__render = t => render(t);
+window.__pronto = Promise.all([document.fonts.ready, ...carregando]).then(() => true);
+
+if (Q.get("render") === "1") {
+  document.body.classList.add("render");
+  document.getElementById("moldura").style.padding = "0";
+  window.__render(parseFloat(Q.get("t") || String(TL.momentos[0]?.ini ?? 0)));
+} else {
+  // ---------- prévia: escolha o momento e toque com o áudio do próprio vídeo ----------
+  document.body.classList.add("previa");
+  const caixaEl = document.getElementById("caixa"), voz = document.getElementById("voz");
+  const barraEl = document.getElementById("barra"), rel = document.getElementById("relogio");
+  const play = document.getElementById("play"), lista = document.getElementById("lista");
+  const fmt = document.getElementById("fmt");
+  fmt.value = FORMATO;
+  fmt.onchange = () => { Q.set("formato", fmt.value); location.search = Q.toString(); };
+  TL.momentos.forEach((m, i) => { const o = document.createElement("option"); o.value = i; o.textContent = `${m.id} · ${m.titulo} (${m.ini.toFixed(1)}–${m.fim.toFixed(1)} s)`; lista.appendChild(o); });
+  let temSom = false, tocando = false, t0 = 0, base = 0, atual = TL.momentos[0];
+  let tAtual = parseFloat(Q.get("t") || String(atual ? atual.ini - TRANSICAO : 0));
+  if (TL.video) { voz.src = TL.video; voz.addEventListener("canplay", () => { temSom = true; }); }
+  function ajustar() {
+    const s = Math.min((innerHeight - 90) / P.h, (innerWidth - 16) / P.w);
+    palco.style.transform = `scale(${s})`;
+    caixaEl.style.width = P.w * s + "px"; caixaEl.style.height = P.h * s + "px";
+  }
+  addEventListener("resize", ajustar); ajustar();
+  const faixa = () => [atual.ini - TRANSICAO, atual.fim + TRANSICAO];
+  function mostrar(t) {
+    const [a, b] = faixa();
+    tAtual = clamp(t, a, b);
+    window.__render(tAtual);
+    barraEl.value = Math.round((tAtual - a) / (b - a) * 1000);
+    rel.textContent = `${(tAtual - atual.ini).toFixed(1).replace(".", ",")} s / ${(atual.fim - atual.ini).toFixed(1).replace(".", ",")} s`;
+  }
+  function laco() {
+    if (!tocando) return;
+    const t = temSom ? voz.currentTime : base + (performance.now() - t0) / 1000;
+    mostrar(t);
+    if (t >= faixa()[1]) { tocando = false; play.textContent = "▶ Tocar"; voz.pause(); return; }
+    requestAnimationFrame(laco);
+  }
+  play.onclick = () => {
+    tocando = !tocando;
+    play.textContent = tocando ? "❚❚ Pausar" : "▶ Tocar";
+    if (tocando) {
+      if (tAtual >= faixa()[1] - .05) tAtual = faixa()[0];
+      base = tAtual; t0 = performance.now();
+      if (temSom) { voz.currentTime = tAtual; voz.play().catch(() => { temSom = false; }); }
+      requestAnimationFrame(laco);
+    } else voz.pause();
+  };
+  lista.onchange = () => { atual = TL.momentos[+lista.value]; tocando = false; voz.pause(); play.textContent = "▶ Tocar"; mostrar(faixa()[0]); };
+  barraEl.oninput = () => { const [a, b] = faixa(); const t = a + barraEl.value / 1000 * (b - a); if (temSom) voz.currentTime = t; base = t; t0 = performance.now(); mostrar(t); };
+  addEventListener("keydown", e => { if (e.code === "Space") { e.preventDefault(); play.onclick(); } });
+  if (atual) {
+    const i = TL.momentos.findIndex(m => tAtual >= m.ini - TRANSICAO && tAtual < m.fim + TRANSICAO);
+    if (i >= 0) { atual = TL.momentos[i]; lista.value = i; }
+    window.__pronto.then(() => mostrar(tAtual));
+  }
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,56 @@
+# Programação
+algoritmo
+pseudocódigo
+compilador
+interpretador
+IDE
+debug
+debugger
+breakpoint
+stack trace
+loop
+for
+while
+if
+else
+switch
+array
+vetor
+matriz
+string
+struct
+ponteiro
+malloc
+free
+recursão
+função
+método
+classe
+objeto
+herança
+polimorfismo
+encapsulamento
+interface
+lambda
+callback
+framework
+biblioteca
+import
+Git
+commit
+branch
+merge
+pull request
+terminal
+prompt
+print
+input
+NULL
+null
+None
+Big O
+Node.js
+npm
+pip
+JSON
+SQL

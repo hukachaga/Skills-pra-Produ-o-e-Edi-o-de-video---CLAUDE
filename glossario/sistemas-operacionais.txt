@@ -1,0 +1,48 @@
+# Sistemas Operacionais
+kernel
+modo usuário
+modo kernel
+system call
+syscall
+processo
+thread
+PCB
+fork
+exec
+wait
+escalonador
+escalonamento
+FCFS
+SJF
+Round Robin
+quantum
+preempção
+troca de contexto
+região crítica
+condição de corrida
+mutex
+semáforo
+monitor
+deadlock
+impasse
+inanição
+starvation
+memória virtual
+paginação
+página
+quadro
+TLB
+page fault
+falta de página
+swap
+segmentação
+sistema de arquivos
+inode
+FAT
+NTFS
+ext4
+diretório
+shell
+bash
+POSIX
+pthread
